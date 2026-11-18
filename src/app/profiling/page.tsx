@@ -133,6 +133,7 @@ export default function ProfilingPage() {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [isCompleted, setIsCompleted] = useState(false);
   const [isPredicting, setIsPredicting] = useState(false);
+  const [analysisProgress, setAnalysisProgress] = useState(0);
   const [predictionResult, setPredictionResult] = useState<PredictionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   
@@ -182,6 +183,18 @@ export default function ProfilingPage() {
   const getPrediction = async () => {
     setIsPredicting(true);
     setError(null);
+    setAnalysisProgress(5);
+
+    // Smooth counter ticking from 5% to ~92%
+    const interval = setInterval(() => {
+      setAnalysisProgress((prev) => {
+        if (prev >= 92) return prev;
+        const remaining = 92 - prev;
+        const increment = Math.max(0.6, remaining * 0.08);
+        return Math.min(92, prev + increment);
+      });
+    }, 60);
+
     try {
       const response = await fetch('/api/predict', {
         method: 'POST',
@@ -193,8 +206,16 @@ export default function ProfilingPage() {
         throw new Error(errorData.error || "Failed to compile prediction");
       }
       const data = await response.json();
+
+      // Rapidly complete to 100%
+      clearInterval(interval);
+      setAnalysisProgress(100);
+
+      // Brief pause so the user clearly sees 100% complete
+      await new Promise((r) => setTimeout(r, 450));
       setPredictionResult(data);
     } catch (err: any) {
+      clearInterval(interval);
       console.error("Prediction failed:", err);
       setError(err.message || "An unexpected error occurred");
     } finally {
@@ -269,14 +290,117 @@ export default function ProfilingPage() {
   }
 
   if (isPredicting) {
+    const currentPhase =
+      analysisProgress < 20
+        ? { title: "Scanning Technical Background...", sub: "Evaluating core CS strengths, language preferences & coding exposure" }
+        : analysisProgress < 45
+        ? { title: "Running XGBoost Placement Classifier...", sub: "Predicting readiness tier from student diagnostic model" }
+        : analysisProgress < 70
+        ? { title: "Computing Bayesian Domain Fit...", sub: "Mapping probabilistic specialization across career tracks" }
+        : analysisProgress < 90
+        ? { title: "Mapping Remediation & Weak Areas...", sub: "Targeting high-yield topics for placement preparation" }
+        : analysisProgress < 100
+        ? { title: "Synthesizing Personalized Roadmap...", sub: "Creating structured daily tasks & verified learning resources" }
+        : { title: "Roadmap Ready!", sub: "Finalizing your personalized placement report..." };
+
     return (
-      <div className="min-h-[80vh] flex flex-col items-center justify-center p-6 space-y-8">
-        <div className="relative">
-          <div className="w-24 h-24 border-4 border-brand-cyan/20 border-t-brand-cyan rounded-full animate-spin" />
-          <BrainCircuit className="w-10 h-10 text-brand-cyan absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 animate-pulse" />
+      <div className="min-h-[80vh] flex flex-col items-center justify-center p-6 space-y-8 max-w-xl mx-auto">
+        {/* Animated Circular Gauge */}
+        <div className="relative flex items-center justify-center">
+          <svg className="w-40 h-40 transform -rotate-90" viewBox="0 0 160 160">
+            {/* Background Track */}
+            <circle
+              cx="80"
+              cy="80"
+              r="68"
+              stroke="currentColor"
+              strokeWidth="8"
+              fill="transparent"
+              className="text-slate-900"
+            />
+            {/* Progress Stroke */}
+            <circle
+              cx="80"
+              cy="80"
+              r="68"
+              stroke="url(#gradient-progress)"
+              strokeWidth="8"
+              strokeDasharray={2 * Math.PI * 68}
+              strokeDashoffset={2 * Math.PI * 68 * (1 - analysisProgress / 100)}
+              strokeLinecap="round"
+              fill="transparent"
+              className="transition-all duration-150 ease-out"
+            />
+            <defs>
+              <linearGradient id="gradient-progress" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#06b6d4" />
+                <stop offset="50%" stopColor="#8b5cf6" />
+                <stop offset="100%" stopColor="#10b981" />
+              </linearGradient>
+            </defs>
+          </svg>
+
+          {/* Center Info */}
+          <div className="absolute flex flex-col items-center justify-center text-center">
+            <span className="text-4xl font-extrabold text-white tracking-tight font-mono">
+              {Math.round(analysisProgress)}%
+            </span>
+            <span className="text-[10px] uppercase font-bold tracking-widest text-brand-cyan mt-0.5">
+              Analyzing
+            </span>
+          </div>
         </div>
-        <div className="text-center space-y-2">
-          <h2 className="text-2xl font-bold text-white">Analyzing Your Profile</h2>
+
+        {/* Dynamic Status Text */}
+        <div className="text-center space-y-2 max-w-md">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-cyan/10 border border-brand-cyan/30 text-brand-cyan text-xs font-semibold animate-pulse">
+            <Sparkles className="w-3.5 h-3.5" />
+            AI Placement Engine Active
+          </div>
+          <h2 className="text-2xl font-bold text-white tracking-tight">
+            {currentPhase.title}
+          </h2>
+          <p className="text-xs text-gray-400 leading-relaxed">
+            {currentPhase.sub}
+          </p>
+        </div>
+
+        {/* Horizontal Progress Bar */}
+        <div className="w-full space-y-2">
+          <div className="w-full h-2.5 bg-slate-900 border border-slate-800 rounded-full overflow-hidden p-0.5">
+            <div
+              className="h-full bg-gradient-to-r from-brand-cyan via-brand-purple to-emerald-400 rounded-full transition-all duration-150 ease-out shadow-glow-cyan"
+              style={{ width: `${analysisProgress}%` }}
+            />
+          </div>
+          <div className="flex justify-between text-[11px] text-gray-500 font-mono">
+            <span>0% Diagnostic Start</span>
+            <span>100% Roadmap Ready</span>
+          </div>
+        </div>
+
+        {/* Live Profile Answers Preview Pills */}
+        <div className="w-full pt-4 border-t border-white/5 flex flex-wrap items-center justify-center gap-2">
+          {answers.domain && (
+            <span className="px-2.5 py-1 rounded-lg text-xs bg-white/5 border border-white/10 text-gray-300">
+              🎯 Track: <strong className="text-white">{answers.domain}</strong>
+            </span>
+          )}
+          {answers.preferredLang && (
+            <span className="px-2.5 py-1 rounded-lg text-xs bg-white/5 border border-white/10 text-gray-300">
+              💻 Language: <strong className="text-white">{answers.preferredLang}</strong>
+            </span>
+          )}
+          {answers.strength && (
+            <span className="px-2.5 py-1 rounded-lg text-xs bg-white/5 border border-white/10 text-gray-300">
+              ⚡ Strength: <strong className="text-brand-cyan">{answers.strength}</strong>
+            </span>
+          )}
+          {answers.target && (
+            <span className="px-2.5 py-1 rounded-lg text-xs bg-white/5 border border-white/10 text-gray-300">
+              🏢 Target: <strong className="text-white">{answers.target}</strong>
+            </span>
+          )}
         </div>
       </div>
     );

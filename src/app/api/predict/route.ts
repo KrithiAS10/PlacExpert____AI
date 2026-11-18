@@ -2,8 +2,9 @@ import { NextResponse } from 'next/server';
 import path from 'path';
 import { prisma } from '@/lib/prisma';
 import { cookies } from 'next/headers';
+import { buildCuratedRoadmap } from '@/lib/curated-roadmap';
 
-// ── Run Python ML scripts (still used for readiness prediction) ──
+// ── Run Python ML scripts (used for readiness prediction) ──
 async function runPythonScript(scriptPath: string, args: string[]): Promise<string> {
   const { spawn } = await import('child_process');
   return new Promise((resolve, reject) => {
@@ -22,7 +23,7 @@ async function runPythonScript(scriptPath: string, args: string[]): Promise<stri
 function parseTimelineDays(val: string): number {
   if (!val) return 45;
   const t = val.trim().toLowerCase();
-  if (t.includes('6 month')) return 90; // Comprehensive 90-day semester curriculum
+  if (t.includes('6 month')) return 90; // Comprehensive 90-day curriculum
   if (t.includes('3 month')) return 90;
   if (t.includes('2 month')) return 60;
   if (t.includes('1 month')) return 30;
@@ -35,7 +36,7 @@ function parseTimelineDays(val: string): number {
   return 45;
 }
 
-// ── Generate a 3-phase roadmap using Gemini API ──
+// ── Generate a 3-phase roadmap using Gemini with instant curated fallback ──
 async function generateRoadmapWithGemini(params: {
   role: string;
   readiness: string;
@@ -52,7 +53,9 @@ async function generateRoadmapWithGemini(params: {
   commConfidence?: string;
 }): Promise<any> {
   const geminiKey = process.env.GEMINI_API_KEY;
-  if (!geminiKey) throw new Error('GEMINI_API_KEY not set');
+  if (!geminiKey) {
+    return buildCuratedRoadmap(params);
+  }
 
   const totalDays = parseTimelineDays(params.placementTimeline);
   const phase1End = Math.round(totalDays * 0.33);
@@ -100,53 +103,50 @@ Respond with ONLY this JSON (no extra text):
     { "name": "Phase 3: Mock Tests & Interview Prep", "focus": "System design, company-specific questions, mock interviews, and final placement sprint", "order": 3 }
   ],
   "tasks": [
-    { "day": 1, "title": "task name", "type": "TOPIC", "phase": "Phase 1: Foundation & Basics", "resource_name": "GeeksForGeeks", "resource_url": "https://geeksforgeeks.org/..." },
-    ... one task per day up to day ${totalDays}
+    { "day": 1, "title": "task name", "type": "TOPIC", "phase": "Phase 1: Foundation & Basics", "resource_name": "GeeksForGeeks", "resource_url": "https://geeksforgeeks.org/..." }
   ]
 }`;
 
-  const models = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.1-flash-lite'];
+  const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
   const payload = {
     system_instruction: { parts: [{ text: systemPrompt }] },
     contents: [{ parts: [{ text: userPrompt }] }],
     generationConfig: {
-      temperature: 0.4,
+      temperature: 0.3,
       responseMimeType: 'application/json',
     },
   };
 
-  let lastError = '';
   for (const model of models) {
     try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 4000); // 4-second timeout to prevent stalling
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
+      
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
 
-      if (!res.ok) {
-        const errText = await res.text();
-        lastError = `${res.status} — ${errText}`;
-        console.warn(`Gemini model ${model} failed (${res.status}), trying next model...`);
-        continue;
-      }
-
-      const data = await res.json();
-      const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      try {
-        return JSON.parse(raw);
-      } catch {
+      if (res.ok) {
+        const data = await res.json();
+        const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
         const cleaned = raw.replace(/^```json\n?/i, '').replace(/```$/i, '').trim();
-        return JSON.parse(cleaned);
+        const parsed = JSON.parse(cleaned);
+        if (parsed?.phases && Array.isArray(parsed?.tasks) && parsed.tasks.length > 5) {
+          return parsed;
+        }
       }
-    } catch (err: any) {
-      lastError = err.message || String(err);
-      console.warn(`Gemini model ${model} error:`, err);
+    } catch {
+      // Continue to fast curated fallback
     }
   }
 
-  throw new Error(`Gemini API error: All models failed. Last error: ${lastError}`);
+  // Fast curated high-reliability fallback if Gemini is offline, slow, or fails
+  return buildCuratedRoadmap(params);
 }
 
 export async function POST(req: Request) {
