@@ -283,7 +283,7 @@ export async function POST(req: Request) {
     await prisma.user.update({
       where: { id: user.id },
       data: {
-        readinessScore: 0.0,
+        readinessScore,
         currentDay: 1,
         streak: 0,
         readinessLevel: rawReadiness,

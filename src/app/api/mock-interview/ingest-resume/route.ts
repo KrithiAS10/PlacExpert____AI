@@ -17,7 +17,7 @@ export async function POST(req: Request) {
       );
     }
 
-    // Try parsing with LLM first for superior extraction
+    // Try parsing with LLM first for superior extraction (including projects & tech stacks)
     const prompt = `You are a resume parsing assistant. Extract technical information from the following resume text into a clean JSON object.
 Format:
 {
@@ -26,6 +26,13 @@ Format:
   "languages": ["Language1", ...],
   "tools": ["Tool1", ...],
   "domains": ["Domain1", ...],
+  "projects": [
+    {
+      "name": "Project Name",
+      "description": "What it does and key architecture/contributions",
+      "technologies": ["Tech1", "Tech2"]
+    }
+  ],
   "summary": "Short 2-3 sentence profile summary describing key technical focus, projects, and estimated experience level",
   "experienceLevel": "Entry" | "Mid" | "Senior" | "Fresher"
 }
@@ -33,18 +40,30 @@ Format:
 Resume Text:
 ${resumeText.slice(0, 5000)}`;
 
-    const response = await callLLM("You are a strict, structured resume extraction JSON engine.", prompt);
+    const response = await callLLM("You are a strict, structured resume extraction JSON engine.", prompt, {
+      temperature: 0.1,
+      timeoutMs: 10000,
+    });
 
     if (response.json && Array.isArray(response.json.skills)) {
+      const heuristic = parseResumeHeuristic(resumeText);
       const parsed: ResumeProfile = {
         rawText: resumeText,
-        skills: response.json.skills || [],
-        frameworks: response.json.frameworks || [],
-        languages: response.json.languages || [],
-        tools: response.json.tools || [],
-        domains: response.json.domains || [],
-        summary: response.json.summary || "Parsed candidate profile.",
-        experienceLevel: response.json.experienceLevel || "Entry",
+        skills: response.json.skills || heuristic.skills,
+        frameworks: response.json.frameworks || heuristic.frameworks,
+        languages: response.json.languages || heuristic.languages,
+        tools: response.json.tools || heuristic.tools,
+        domains: response.json.domains || heuristic.domains,
+        projects:
+          Array.isArray(response.json.projects) && response.json.projects.length > 0
+            ? response.json.projects.map((p: any) => ({
+                name: String(p?.name || "Project"),
+                description: String(p?.description || ""),
+                technologies: Array.isArray(p?.technologies) ? p.technologies.map(String) : [],
+              }))
+            : heuristic.projects,
+        summary: response.json.summary || heuristic.summary,
+        experienceLevel: response.json.experienceLevel || heuristic.experienceLevel,
       };
       return NextResponse.json({ success: true, profile: parsed });
     }

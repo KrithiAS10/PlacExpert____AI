@@ -13,7 +13,7 @@ export async function getUserData(email: string) {
           }
         }
       },
-      analytics: true,
+      analytics: { orderBy: { date: 'asc' } },
       activities: {
         orderBy: { timestamp: 'desc' },
         take: 10

@@ -1,6 +1,14 @@
 // src/lib/adaptive-interview.ts
 
+import type { EvaluationCriteria, EvaluationSource } from "./interview/evaluation-engine";
+
 export type InterviewLevel = "low" | "mid" | "high";
+
+export interface ResumeProject {
+  name: string;
+  description: string;
+  technologies: string[];
+}
 
 export interface ResumeProfile {
   rawText?: string;
@@ -9,6 +17,7 @@ export interface ResumeProfile {
   languages: string[];
   tools: string[];
   domains: string[];
+  projects?: ResumeProject[];
   summary: string;
   experienceLevel: "Entry" | "Mid" | "Senior" | "Fresher";
 }
@@ -16,16 +25,31 @@ export interface ResumeProfile {
 export interface AdaptiveQuestion {
   question: string;
   topic: string;
+  category?: "Technical" | "Project" | "Resume-Based";
   followUpOnNewTerm?: string;
   difficulty: InterviewLevel;
+  strategy?: "harder_followup" | "missing_concept_probe" | "foundational_check" | "explain_keywords" | "new_term_followup" | "profile_baseline";
+  reason?: string;
 }
 
 export interface GradeResult {
-  score: number;
+  score: number | null;
+  grade?: string;
+  evaluationSource?: EvaluationSource;
+  isKeywordOnly?: boolean;
+  criteria?: EvaluationCriteria | null;
+  correct_points?: string[];
+  missing_points?: string[];
+  incorrect_points?: string[];
+  improvement_suggestions?: string[];
+  ideal_answer?: string;
+  overall_feedback?: string;
   feedback: string;
   strengths?: string[];
   gaps?: string[];
   isZeroScore: boolean;
+  resume_consistency?: "CONSISTENT" | "POTENTIAL_GAP" | "NOT_APPLICABLE";
+  error?: string;
 }
 
 export interface InterviewRecord {
@@ -34,6 +58,15 @@ export interface InterviewRecord {
   topic: string;
   answer: string;
   score: number;
+  grade?: string;
+  criteria?: EvaluationCriteria | null;
+  correct_points?: string[];
+  missing_points?: string[];
+  incorrect_points?: string[];
+  improvement_suggestions?: string[];
+  ideal_answer?: string;
+  evaluationSource?: EvaluationSource;
+  isKeywordOnly?: boolean;
   feedback: string;
   followUpTerm?: string;
   difficulty: InterviewLevel;
@@ -78,7 +111,6 @@ export function extractNewTechnicalTerms(answerText: string, knownResumeSkills: 
   for (const term of COMMON_TECH_TERMS) {
     const cleanTerm = term.toLowerCase().replace(/[^a-z0-9]/g, "");
     if (!normalizedKnown.has(cleanTerm)) {
-      // Regex boundary check
       const regex = new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
       if (regex.test(lowerAnswer)) {
         foundNewTerms.push(term);
@@ -89,7 +121,7 @@ export function extractNewTechnicalTerms(answerText: string, knownResumeSkills: 
   return Array.from(new Set(foundNewTerms));
 }
 
-// Fast heuristic fallback for resume parsing
+// Fast heuristic fallback for resume parsing (also extracts projects cleanly)
 export function parseResumeHeuristic(text: string): ResumeProfile {
   const lower = text.toLowerCase();
   const foundSkills: string[] = [];
@@ -97,6 +129,7 @@ export function parseResumeHeuristic(text: string): ResumeProfile {
   const foundFrameworks: string[] = [];
   const foundTools: string[] = [];
   const foundDomains: string[] = [];
+  const foundProjects: ResumeProject[] = [];
 
   const languagesList = ["javascript", "typescript", "python", "java", "c++", "c#", "golang", "go", "rust", "php", "ruby", "sql", "html", "css"];
   const frameworksList = ["react", "next.js", "nextjs", "vue", "angular", "node.js", "nodejs", "express", "fastapi", "django", "flask", "spring boot", "tailwind", "redux"];
@@ -132,6 +165,32 @@ export function parseResumeHeuristic(text: string): ResumeProfile {
     }
   });
 
+  // Extract projects section if present
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const projIdx = lines.findIndex((l) => /^projects?\s*:?/i.test(l));
+  if (projIdx !== -1) {
+    for (let i = projIdx + 1; i < Math.min(projIdx + 12, lines.length); i++) {
+      const line = lines[i];
+      if (/^(experience|education|skills|certifications|achievements|summary)\s*:?/i.test(line)) break;
+      const cleaned = line.replace(/^\d+[\).\s-]+|^[-•*]\s*/, "").trim();
+      if (cleaned.length < 6) continue;
+      const [namePart, ...rest] = cleaned.split(/\s+[-–:]\s+/);
+      const description = rest.join(" - ").trim();
+      const projTech = Array.from(
+        new Set(
+          foundSkills.filter((s) =>
+            new RegExp(`(^|[^a-zA-Z0-9+#])${escapeRegExp(s)}($|[^a-zA-Z0-9+#])`, "i").test(cleaned)
+          )
+        )
+      );
+      foundProjects.push({
+        name: namePart.trim(),
+        description: description || cleaned,
+        technologies: projTech,
+      });
+    }
+  }
+
   if (foundSkills.length === 0) {
     foundSkills.push("JavaScript", "React", "Node.js", "SQL", "Git");
     foundLanguages.push("JavaScript", "SQL");
@@ -147,10 +206,9 @@ export function parseResumeHeuristic(text: string): ResumeProfile {
     experienceLevel = "Entry";
   }
 
-  const cleanLines = text.split("\n").map(l => l.trim()).filter(Boolean);
-  const snippet = cleanLines.slice(0, 3).join(". ");
-  const summary = snippet.length > 30 
-    ? snippet 
+  const snippet = lines.slice(0, 3).join(". ");
+  const summary = snippet.length > 30
+    ? snippet
     : `Candidate profile specializing in ${foundDomains[0] || "Software Engineering"} with core competencies in ${foundSkills.slice(0, 4).join(", ")}.`;
 
   return {
@@ -160,6 +218,7 @@ export function parseResumeHeuristic(text: string): ResumeProfile {
     languages: Array.from(new Set(foundLanguages)),
     tools: Array.from(new Set(foundTools)),
     domains: foundDomains.length ? Array.from(new Set(foundDomains)) : ["Full Stack Development"],
+    projects: foundProjects.slice(0, 6),
     summary,
     experienceLevel,
   };

@@ -74,9 +74,9 @@ export async function GET() {
       }
     }
 
-    const name = user.name || "Candidate";
-    const domain = user.domainInterest || "Full Stack";
-    const lang = user.preferredLang || "Python";
+    const name = user.name || "";
+    const domain = user.domainInterest || "";
+    const lang = user.preferredLang || "";
 
     const resumeSkills: string[] = Array.isArray(resumeParsed?.skills)
       ? (resumeParsed!.skills as string[])
@@ -91,12 +91,9 @@ export async function GET() {
       ? [user.coreCsStrength]
       : [];
 
-    const skillsLine =
-      allSkills.length > 0
-        ? allSkills.join(", ")
-        : lang
-        ? `${lang}, ${csCores.join(", ") || "Data Structures, Algorithms, Problem Solving"}`
-        : "Data Structures, Algorithms, System Architecture";
+    const skillsLine = allSkills.length > 0
+      ? allSkills.join(", ")
+      : [lang, ...csCores].filter(Boolean).join(", ");
 
     const resumeProjects: Array<{ name?: string; description?: string }> =
       Array.isArray(resumeParsed?.projects) ? (resumeParsed!.projects as Array<{ name?: string; description?: string }>) : [];
@@ -112,8 +109,6 @@ export async function GET() {
               `${i + 1}. ${p.name || "Project"}${p.description ? " - " + p.description : ""}`
           )
           .join("\n");
-    } else if (user.projects) {
-      projectsText = `Projects: ${user.projects} practical software engineering projects completed.`;
     }
 
     const expLine =
@@ -124,10 +119,11 @@ export async function GET() {
         : "";
 
     const lines = [
-      `${name} — ${domain} Track`,
-      `Target Role: ${domain} Developer (${user.targetCompany || "Product-based"} companies)`,
-      `Primary Language: ${lang} | Core Strength: ${user.coreCsStrength || "General CS"} | Diagnostic Weak Areas: ${weakAreas.join(", ")}`,
-      `Skills: ${skillsLine}`,
+      name,
+      domain ? `Domain: ${domain}` : "",
+      user.targetCompany ? `Target Company: ${user.targetCompany}` : "",
+      [lang && `Primary Language: ${lang}`, user.coreCsStrength && `Core Strength: ${user.coreCsStrength}`, weakAreas.length > 0 && `Diagnostic Weak Areas: ${weakAreas.join(", ")}`].filter(Boolean).join(" | "),
+      skillsLine ? `Skills: ${skillsLine}` : "",
       projectsText,
       expLine,
     ]
@@ -139,13 +135,13 @@ export async function GET() {
       profiling: {
         name,
         domainInterest: domain,
-        readinessLevel: user.readinessLevel || "Actively Practicing",
+        readinessLevel: user.readinessLevel || "",
         preferredLang: lang,
-        coreCsStrength: user.coreCsStrength || "DSA",
-        targetCompany: user.targetCompany || "Product-based",
-        projects: user.projects || "2+ projects",
-        aptitude: user.aptitude || "Good",
-        communication: user.communication || "Fairly Confident",
+        coreCsStrength: user.coreCsStrength || "",
+        targetCompany: user.targetCompany || "",
+        projects: user.projects || "",
+        aptitude: user.aptitude || "",
+        communication: user.communication || "",
         readinessScore: user.readinessScore || 0,
         currentDay: user.currentDay || 1,
         mappedLevel,

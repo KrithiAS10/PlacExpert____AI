@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { EvaluationCriteriaPanel } from "@/components/EvaluationCriteriaPanel";
+import type { EvaluationCriteria, EvaluationSource } from "@/lib/interview/evaluation-engine";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Upload, FileText, Brain, Target, Mic, MicOff, Send,
@@ -39,6 +41,17 @@ interface Question {
 
 interface EvaluationResult {
   score: number;
+  grade?: string;
+  evaluationSource?: EvaluationSource;
+  isZeroScore?: boolean;
+  isKeywordOnly?: boolean;
+  criteria?: EvaluationCriteria | null;
+  correct_points?: string[];
+  missing_points?: string[];
+  incorrect_points?: string[];
+  improvement_suggestions?: string[];
+  ideal_answer?: string;
+  overall_feedback?: string;
   feedback: string;
   strengths: string[];
   weaknesses: string[];
@@ -227,7 +240,7 @@ export default function AIInterviewPage() {
         body: JSON.stringify({ questionId: currentQuestion.id, answer: answer.trim(), durationSeconds: recordingSeconds }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Submission failed");
+      if (!res.ok) throw new Error(data.message || data.error || "Evaluation could not be completed. Please retry.");
 
       setCurrentEval(data.evaluation);
       setQaHistory((prev) => [...prev, { question: currentQuestion, answer: answer.trim(), evaluation: data.evaluation }]);
@@ -723,41 +736,20 @@ export default function AIInterviewPage() {
                   ) : (
                     /* Evaluation Result */
                     <div className="glass-card rounded-3xl p-6 space-y-5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold uppercase tracking-wider text-brand-cyan">AI Evaluation</span>
-                        <ScoreBadge score={currentEval.score} />
-                      </div>
-
-                      <div className="rounded-xl bg-white/5 border border-white/5 p-4">
-                        <p className="text-sm leading-6 text-gray-300">{currentEval.feedback}</p>
-                      </div>
-
-                      {currentEval.strengths?.length > 0 && (
-                        <div>
-                          <p className="text-[10px] font-bold uppercase text-brand-green mb-2">Strengths</p>
-                          <ul className="space-y-1 text-xs text-gray-300">
-                            {currentEval.strengths.map((s) => <li key={s} className="flex items-start gap-1.5"><span className="text-brand-green font-bold shrink-0">•</span>{s}</li>)}
-                          </ul>
-                        </div>
-                      )}
-
-                      {currentEval.weaknesses?.length > 0 && (
-                        <div>
-                          <p className="text-[10px] font-bold uppercase text-brand-orange mb-2">Improvements</p>
-                          <ul className="space-y-1 text-xs text-gray-300">
-                            {currentEval.weaknesses.map((w) => <li key={w} className="flex items-start gap-1.5"><span className="text-brand-orange font-bold shrink-0">•</span>{w}</li>)}
-                          </ul>
-                        </div>
-                      )}
-
-                      {currentEval.knowledgeGaps?.length > 0 && (
-                        <div>
-                          <p className="text-[10px] font-bold uppercase text-brand-purple mb-2">Knowledge Gaps</p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {currentEval.knowledgeGaps.map((g) => <span key={g} className="rounded-full bg-brand-purple/10 px-2.5 py-1 text-[10px] text-brand-purple">{g}</span>)}
-                          </div>
-                        </div>
-                      )}
+                      <EvaluationCriteriaPanel
+                        score={currentEval.score}
+                        grade={currentEval.grade}
+                        isZeroScore={currentEval.isZeroScore}
+                        isKeywordOnly={currentEval.isKeywordOnly}
+                        evaluationSource={currentEval.evaluationSource}
+                        criteria={currentEval.criteria}
+                        overallFeedback={currentEval.overall_feedback || currentEval.feedback}
+                        correctPoints={currentEval.correct_points ?? currentEval.strengths ?? []}
+                        missingPoints={currentEval.missing_points ?? currentEval.knowledgeGaps ?? []}
+                        incorrectPoints={currentEval.incorrect_points ?? []}
+                        improvementSuggestions={currentEval.improvement_suggestions ?? []}
+                        idealAnswer={currentEval.ideal_answer ?? ""}
+                      />
 
                       <div className="flex gap-3">
                         {!isComplete ? (
@@ -945,7 +937,20 @@ export default function AIInterviewPage() {
                   <ScoreBadge score={rec.evaluation.score} size="sm" />
                 </div>
                 <p className="text-xs text-gray-400 leading-5">{rec.answer.slice(0, 300)}{rec.answer.length > 300 ? "…" : ""}</p>
-                <p className="text-xs text-gray-500 italic">{rec.evaluation.feedback}</p>
+                <EvaluationCriteriaPanel
+                  score={rec.evaluation.score}
+                  grade={rec.evaluation.grade}
+                  isKeywordOnly={rec.evaluation.isKeywordOnly}
+                  evaluationSource={rec.evaluation.evaluationSource}
+                  criteria={rec.evaluation.criteria}
+                  overallFeedback={rec.evaluation.overall_feedback || rec.evaluation.feedback}
+                  correctPoints={rec.evaluation.correct_points ?? rec.evaluation.strengths ?? []}
+                  missingPoints={rec.evaluation.missing_points ?? rec.evaluation.knowledgeGaps ?? []}
+                  incorrectPoints={rec.evaluation.incorrect_points ?? []}
+                  improvementSuggestions={rec.evaluation.improvement_suggestions ?? []}
+                  idealAnswer={rec.evaluation.ideal_answer ?? ""}
+                  compact
+                />
               </div>
             ))}
           </div>

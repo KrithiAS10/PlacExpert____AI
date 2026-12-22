@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import dynamic from "next/dynamic";
 import {
@@ -74,7 +75,18 @@ interface AnalyticsClientProps {
 }
 
 export function AnalyticsClient({ user, chartData }: AnalyticsClientProps) {
+  const router = useRouter();
   void chartData; // suppress lint
+
+  useEffect(() => {
+    const refresh = () => router.refresh();
+    window.addEventListener("focus", refresh);
+    const interval = window.setInterval(refresh, 5_000);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.clearInterval(interval);
+    };
+  }, [router]);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const isNewUser = !user.readinessScore || user.readinessScore === 0;
@@ -474,10 +486,8 @@ export function AnalyticsClient({ user, chartData }: AnalyticsClientProps) {
       label: "Study Hours",
       value: isNewUser ? "0h" : `${calculatedStudyHours.toFixed(1)}h`,
       sub: isNewUser || calculatedStudyHours === 0
-        ? "No active sessions"
-        : user.streak > 0
-          ? `Avg ${(calculatedStudyHours / user.streak).toFixed(1)}h / day`
-          : "Estimated study time",
+        ? "No completed tasks yet"
+        : "Estimated from completed task types",
       icon: Clock,
       color: "text-brand-purple",
       up: true
@@ -485,7 +495,7 @@ export function AnalyticsClient({ user, chartData }: AnalyticsClientProps) {
     {
       label: "Solved Problems",
       value: isNewUser ? "0" : `${solvedProblemsCount}`,
-      sub: isNewUser || solvedProblemsCount === 0 ? "Start solving to track" : "Top 15% of peers",
+      sub: isNewUser || solvedProblemsCount === 0 ? "Start solving to track" : "Recorded problem completions",
       icon: Award,
       color: "text-brand-orange",
       up: true
@@ -493,7 +503,7 @@ export function AnalyticsClient({ user, chartData }: AnalyticsClientProps) {
     {
       label: "Concept Clarity",
       value: isNewUser || totalTopics === 0 ? "Yet to start" : `${conceptClarity.toFixed(1)}/10`,
-      sub: isNewUser ? "No assessment data" : "AI Assessment",
+      sub: isNewUser ? "No assessment data" : "Estimated from roadmap topic completion",
       icon: Activity,
       color: "text-brand-teal",
       up: false

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getLearningStreak } from '@/lib/learning-streak';
+import { getLearningStreak, getWorkedDayCount } from '@/lib/learning-streak';
 
 export async function POST(req: Request) {
   try {
@@ -10,12 +10,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Missing taskId or status" }, { status: 400 });
     }
 
-    const updatedTask = await prisma.task.update({
-      where: { id: taskId },
-      data: { status }
-    });
-
-    // Find the user who owns this task
+    // Find the task and owning user before changing its status.
     const taskWithUser = await prisma.task.findUnique({
       where: { id: taskId },
       include: {
@@ -32,8 +27,19 @@ export async function POST(req: Request) {
     });
 
     const user = taskWithUser?.phase?.roadmap?.user;
+
+    const updatedTask = await prisma.task.update({ where: { id: taskId }, data: { status } });
     
     if (user) {
+      if (status === "COMPLETED" && taskWithUser?.status !== "COMPLETED") {
+        await prisma.activity.create({
+          data: {
+            userId: user.id,
+            action: "Completed roadmap task",
+            status: "SUCCESS",
+          },
+        });
+      }
       // Find all tasks for this user's roadmap
       const allTasks = await prisma.task.findMany({
         where: {
@@ -59,39 +65,40 @@ export async function POST(req: Request) {
         where: { userId: user.id },
         select: { solvedAt: true }
       });
+      const completedTaskActivity = await prisma.activity.findMany({
+        where: { userId: user.id, action: "Completed roadmap task" },
+        select: { timestamp: true },
+      });
       const { streak: streakCount } = getLearningStreak(
-        learningActivity.map((activity) => activity.solvedAt)
+        [...learningActivity.map((activity) => activity.solvedAt), ...completedTaskActivity.map((activity) => activity.timestamp)]
       );
 
       // Base readiness score from profiling level
       const rawReadiness = user.readinessLevel || "Just Starting";
       let baselineScore = 2.0;
-      if (rawReadiness === "Learning Basics") baselineScore = 4.0;
-      else if (rawReadiness === "Actively Practicing") baselineScore = 6.0;
-      else if (rawReadiness === "Ready for Interviews") baselineScore = 8.0;
+      if (rawReadiness === "Learning Basics") baselineScore = 4.2;
+      else if (rawReadiness === "Actively Practicing") baselineScore = 6.5;
+      else if (rawReadiness === "Ready for Interviews") baselineScore = 8.8;
 
       // Dynamic performance boost: ratio of completed tasks scaled to 10.0 max score
       const progressBoost = totalTasksCount > 0 
         ? (completedTasksCount / totalTasksCount) * (10.0 - baselineScore) 
         : 0;
 
-      const newReadinessScore = completedTasksCount === 0 
+      const taskReadinessScore = completedTasksCount === 0
         ? baselineScore 
         : Math.min(10.0, Number((baselineScore + progressBoost).toFixed(1)));
+      const newReadinessScore = Math.max(user.readinessScore, taskReadinessScore);
 
-      // Move the active roadmap day to the start of the next course. Task day
-      // values are course deadlines: 2 means Days 1–2, 4 means Days 3–4, etc.
-      const sortedTasks = [...allTasks].sort((a, b) => {
-        if (!a.phase || !b.phase) return 0;
-        if (a.phase.order !== b.phase.order) return a.phase.order - b.phase.order;
-        return (a.day ?? 0) - (b.day ?? 0);
-      });
-      const nextPendingIndex = sortedTasks.findIndex((task) => task.status !== "COMPLETED");
-      const nextDay = nextPendingIndex === -1
-        ? user.currentDay
-        : nextPendingIndex === 0
-        ? 1
-        : sortedTasks[nextPendingIndex - 1].day + 1;
+      const roadmapCreatedAt = taskWithUser?.phase?.roadmap?.createdAt;
+      const totalDays = allTasks.length > 0 ? Math.max(...allTasks.map((task) => task.day)) : 1;
+      const workedDays = roadmapCreatedAt
+        ? getWorkedDayCount(
+            [...learningActivity.map((activity) => activity.solvedAt), ...completedTaskActivity.map((activity) => activity.timestamp)],
+            roadmapCreatedAt,
+          )
+        : 0;
+      const nextDay = Math.min(totalDays, workedDays + 1);
 
       // Persist updated metrics
       await prisma.user.update({

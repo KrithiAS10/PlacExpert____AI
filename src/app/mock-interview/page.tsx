@@ -41,6 +41,7 @@ import {
   Flame,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { EvaluationCriteriaPanel } from "@/components/EvaluationCriteriaPanel";
 import type {
   ResumeProfile,
   InterviewLevel,
@@ -78,37 +79,6 @@ function getSpeechRecognition() {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-// ─── Sample Resumes ───────────────────────────────────────────────────────────
-const SAMPLE_PROFILES = [
-  {
-    name: "Full Stack Engineer (React + Node + Postgres)",
-    text: `Krithi A S - Full Stack Developer
-Skills: TypeScript, JavaScript, React.js, Next.js, Node.js, Express, PostgreSQL, Prisma ORM, Tailwind CSS, Git, Docker, REST APIs, Redis, Jest.
-Projects:
-1. PlaceXpert AI - Real-time AI Career Assessment & Roadmap Platform with automated ML scoring.
-2. CloudCart - Distributed e-commerce microservices with Redis caching, PostgreSQL transaction isolation, and Stripe integration.
-Experience: 2 years building full-stack web applications with high concurrency and responsive UI.`,
-  },
-  {
-    name: "Backend & Systems Developer (Python + Go + Distributed Systems)",
-    text: `Alex Rivera - Backend Systems Engineer
-Skills: Python, FastAPI, Go (Golang), PostgreSQL, Kafka, Redis, Docker, Kubernetes, AWS, gRPC, Microservices, CI/CD.
-Projects:
-1. Event Stream Pipeline - High-throughput telemetry ingestion pipeline processing 25k events/sec using Kafka and Go workers.
-2. Distributed Task Scheduler - Fault-tolerant background worker queue with Redis locking and exponential backoff retries.
-Experience: 3 years specializing in backend optimization, database sharding, and asynchronous microservices.`,
-  },
-  {
-    name: "Frontend Specialist (React + TypeScript + Web Performance)",
-    text: `Samantha Wu - Senior Frontend Developer
-Skills: React 19, TypeScript, Next.js App Router, Redux Toolkit, Tailwind CSS, GraphQL, WebSockets, Webpack, Vitest, CI/CD.
-Projects:
-1. Real-time Analytics Dashboard - Canvas & WebGL data visualization with sub-100ms render updates and WebSocket streaming.
-2. Design System Component Library - Accessible, zero-runtime CSS tokens with automated snapshot testing.
-Experience: 4 years focused on browser performance, Virtual DOM optimization, and design systems.`,
-  },
-];
-
 // ─── Profiling Context Types ────────────────────────────────────────────────
 interface ProfilingContextData {
   name: string;
@@ -134,10 +104,9 @@ export default function MockInterviewPage() {
   const [profilingData, setProfilingData] = useState<ProfilingContextData | null>(null);
   const [hasActiveProfiling, setHasActiveProfiling] = useState<boolean>(false);
   const [isLoadingProfile, setIsLoadingProfile] = useState<boolean>(true);
-  const [showCustomResume, setShowCustomResume] = useState<boolean>(false);
 
   // Setup state
-  const [resumeInput, setResumeInput] = useState(SAMPLE_PROFILES[0].text);
+  const [resumeInput, setResumeInput] = useState("");
   const [isParsingResume, setIsParsingResume] = useState(false);
   const [profile, setProfile] = useState<ResumeProfile | null>(null);
   const [level, setLevel] = useState<InterviewLevel>("mid");
@@ -149,6 +118,7 @@ export default function MockInterviewPage() {
   const [candidateAnswer, setCandidateAnswer] = useState("");
   const [isGeneratingQuestion, setIsGeneratingQuestion] = useState(false);
   const [isGrading, setIsGrading] = useState(false);
+  const [gradingError, setGradingError] = useState<string | null>(null);
   const [currentGrade, setCurrentGrade] = useState<GradeResult | null>(null);
   const [interviewRecords, setInterviewRecords] = useState<InterviewRecord[]>([]);
   const [liveAvgScore, setLiveAvgScore] = useState<number | null>(null);
@@ -339,10 +309,12 @@ export default function MockInterviewPage() {
     targetLevel: InterviewLevel,
     records: InterviewRecord[],
     lastQ?: string,
-    lastA?: string
+    lastA?: string,
+    lastEval?: GradeResult | null
   ) => {
     setIsGeneratingQuestion(true);
     setCurrentGrade(null);
+    setGradingError(null);
     setCandidateAnswer("");
     setElapsedSeconds(0);
 
@@ -357,6 +329,16 @@ export default function MockInterviewPage() {
           questionHistory: history,
           lastQuestion: lastQ,
           lastCandidateAnswer: lastA,
+          lastEvaluation: lastEval
+            ? {
+                score: lastEval.score,
+                grade: lastEval.grade,
+                isKeywordOnly: lastEval.isKeywordOnly,
+                correct_points: lastEval.correct_points,
+                missing_points: lastEval.missing_points,
+                incorrect_points: lastEval.incorrect_points,
+              }
+            : undefined,
           profilingContext: profilingData || undefined,
         }),
       });
@@ -379,6 +361,7 @@ export default function MockInterviewPage() {
     }
 
     setIsGrading(true);
+    setGradingError(null);
     try {
       const res = await fetch("/api/mock-interview/grade-answer", {
         method: "POST",
@@ -386,12 +369,24 @@ export default function MockInterviewPage() {
         body: JSON.stringify({
           question: currentQuestion.question,
           topic: currentQuestion.topic,
+          category: currentQuestion.category || "Technical",
           level: currentQuestion.difficulty,
           answer: candidateAnswer,
+          resumeProfile: profile || undefined,
         }),
       });
 
       const gradeData: GradeResult = await res.json();
+
+      if (!res.ok || gradeData.evaluationSource === "unavailable" || gradeData.score === null) {
+        setGradingError(
+          gradeData.overall_feedback ||
+            gradeData.error ||
+            "AI evaluation could not be completed. No score was recorded — please retry."
+        );
+        return;
+      }
+
       setCurrentGrade(gradeData);
 
       // Record to history
@@ -401,7 +396,16 @@ export default function MockInterviewPage() {
         topic: currentQuestion.topic,
         answer: candidateAnswer.trim() || "(No response provided)",
         score: gradeData.score,
-        feedback: gradeData.feedback,
+        grade: gradeData.grade,
+        criteria: gradeData.criteria,
+        correct_points: gradeData.correct_points,
+        missing_points: gradeData.missing_points,
+        incorrect_points: gradeData.incorrect_points,
+        improvement_suggestions: gradeData.improvement_suggestions,
+        ideal_answer: gradeData.ideal_answer,
+        evaluationSource: gradeData.evaluationSource,
+        isKeywordOnly: gradeData.isKeywordOnly,
+        feedback: gradeData.overall_feedback || gradeData.feedback,
         followUpTerm: currentQuestion.followUpOnNewTerm,
         difficulty: currentQuestion.difficulty,
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -415,6 +419,7 @@ export default function MockInterviewPage() {
       setLiveAvgScore(Math.round(avg * 10) / 10);
     } catch (err) {
       console.error("Grading failed:", err);
+      setGradingError("Network error while evaluating your answer. Please retry.");
     } finally {
       setIsGrading(false);
     }
@@ -433,7 +438,8 @@ export default function MockInterviewPage() {
         level,
         interviewRecords,
         currentQuestion?.question,
-        candidateAnswer
+        candidateAnswer,
+        currentGrade
       );
     }
   };
@@ -570,7 +576,7 @@ export default function MockInterviewPage() {
             exit={{ opacity: 0, y: -15 }}
             className="space-y-10"
           >
-            {/* Candidate Dossier (Inspired by Krithi A S Portfolio) */}
+            {/* Candidate Dossier */}
             {isLoadingProfile ? (
               <div className="p-8 rounded-2xl bg-white/[0.02] border border-white/10 flex items-center justify-center gap-3 text-neutral-400">
                 <Loader2 className="w-5 h-5 animate-spin text-cyan-400" />
@@ -585,7 +591,7 @@ export default function MockInterviewPage() {
                       Candidate Dossier
                     </span>
                     <h2 className="font-serif text-3xl sm:text-4xl font-normal text-white tracking-tight">
-                      {profilingData.name || "Krithi A S"}
+                      {profilingData.name || "Candidate"}
                     </h2>
                     <p className="font-mono text-xs text-neutral-400">
                       {profilingData.domainInterest} &middot; Placement Track
@@ -654,116 +660,6 @@ export default function MockInterviewPage() {
                   </div>
                 </div>
 
-                {/* Section: Projects & Experience (Image 2 timeline style) */}
-                <div className="space-y-4 pt-6 border-t border-white/10">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold uppercase tracking-wider text-white relative inline-block pb-1 after:absolute after:bottom-0 after:left-0 after:w-full after:h-[2px] after:bg-white">
-                      Projects & Experience
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setShowCustomResume(!showCustomResume)}
-                      className="text-xs font-mono text-cyan-400 hover:text-cyan-300 underline underline-offset-4 cursor-pointer"
-                    >
-                      {showCustomResume ? "Hide Raw Editor" : "View / Edit Resume Text"}
-                    </button>
-                  </div>
-
-                  {/* Vertical Timeline with Project Cards */}
-                  <div className="relative pl-6 border-l border-white/20 space-y-6 pt-2">
-                    {/* Project 1 */}
-                    <div className="relative space-y-2">
-                      <div className="absolute -left-[31px] top-1.5 w-3 h-3 rounded-full bg-white ring-4 ring-[#0d1117]" />
-                      <div className="rounded-xl border border-white/10 bg-black/40 overflow-hidden">
-                        {/* Browser Mockup Top Bar (Image 1 & 2 style) */}
-                        <div className="px-3.5 py-2 border-b border-white/10 bg-white/[0.03] flex items-center justify-between">
-                          <div className="flex items-center gap-1.5">
-                            <span className="w-2.5 h-2.5 rounded-full bg-neutral-700" />
-                            <span className="w-2.5 h-2.5 rounded-full bg-neutral-700" />
-                            <span className="w-2.5 h-2.5 rounded-full bg-neutral-700" />
-                          </div>
-                          <span className="text-[11px] font-mono text-neutral-400">
-                            {profilingData.domainInterest} Project
-                          </span>
-                          <span className="text-[11px] font-mono text-neutral-400">
-                            Verified
-                          </span>
-                        </div>
-                        <div className="p-4 space-y-2">
-                          <h4 className="text-sm font-bold text-white">
-                            PlaceXpert AI &middot; Career Assessment Platform
-                          </h4>
-                          <p className="text-xs text-neutral-300 leading-relaxed font-sans">
-                            Real-time AI career assessment & 45-day roadmap generation platform with ML scoring and adaptive technical interviews.
-                          </p>
-                          <div className="flex flex-wrap gap-1.5 pt-1">
-                            {["Next.js", "TypeScript", "Prisma", "PostgreSQL", "TailwindCSS"].map((tag) => (
-                              <span
-                                key={tag}
-                                className="px-2.5 py-0.5 rounded-md text-[11px] font-mono border border-white/15 bg-white/5 text-neutral-300"
-                              >
-                                {tag}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Project 2 */}
-                    <div className="relative space-y-2">
-                      <div className="absolute -left-[31px] top-1.5 w-3 h-3 rounded-full bg-neutral-500 ring-4 ring-[#0d1117]" />
-                      <div className="rounded-xl border border-white/10 bg-black/40 overflow-hidden">
-                        <div className="px-3.5 py-2 border-b border-white/10 bg-white/[0.03] flex items-center justify-between">
-                          <div className="flex items-center gap-1.5">
-                            <span className="w-2.5 h-2.5 rounded-full bg-neutral-700" />
-                            <span className="w-2.5 h-2.5 rounded-full bg-neutral-700" />
-                            <span className="w-2.5 h-2.5 rounded-full bg-neutral-700" />
-                          </div>
-                          <span className="text-[11px] font-mono text-neutral-400">
-                            Distributed Systems Project
-                          </span>
-                          <span className="text-[11px] font-mono text-neutral-400">
-                            Backend
-                          </span>
-                        </div>
-                        <div className="p-4 space-y-2">
-                          <h4 className="text-sm font-bold text-white">
-                            CloudCart &middot; Distributed E-Commerce Microservices
-                          </h4>
-                          <p className="text-xs text-neutral-300 leading-relaxed font-sans">
-                            High-throughput microservices architecture with Redis cache invalidation, PostgreSQL transaction isolation, and Stripe payment webhooks.
-                          </p>
-                          <div className="flex flex-wrap gap-1.5 pt-1">
-                            {["Node.js", "Express", "Redis", "Docker", "PostgreSQL"].map((tag) => (
-                              <span
-                                key={tag}
-                                className="px-2.5 py-0.5 rounded-md text-[11px] font-mono border border-white/15 bg-white/5 text-neutral-300"
-                              >
-                                {tag}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Optional Raw Text Editor */}
-                  {showCustomResume && (
-                    <div className="pt-4 space-y-2">
-                      <label className="text-xs font-mono text-neutral-400 block">
-                        Raw Dossier / Resume Content (Editable):
-                      </label>
-                      <textarea
-                        rows={6}
-                        value={resumeInput}
-                        onChange={(e) => setResumeInput(e.target.value)}
-                        className="w-full p-4 text-xs font-mono rounded-xl bg-black border border-white/20 text-neutral-200 placeholder-neutral-600 focus:border-white focus:outline-none"
-                      />
-                    </div>
-                  )}
-                </div>
               </div>
             ) : (
               <div className="p-6 rounded-2xl border border-amber-500/30 bg-amber-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -784,64 +680,13 @@ export default function MockInterviewPage() {
               </div>
             )}
 
-            {/* Figma-Inspired Track Presets (Image 1 "Figma Samples" aesthetic) */}
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold uppercase tracking-wider text-white relative inline-block pb-1 after:absolute after:bottom-0 after:left-0 after:w-full after:h-[2px] after:bg-white">
-                  Sample Engineering Tracks
-                </h3>
-                <span className="text-xs font-mono text-neutral-400">
-                  Select to test a different domain
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {SAMPLE_PROFILES.map((sample, idx) => {
-                  const isSelected = resumeInput.trim().startsWith(sample.name.split(" ")[0]);
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setResumeInput(sample.text)}
-                      className={`text-left rounded-xl border transition-all overflow-hidden cursor-pointer group ${
-                        isSelected
-                          ? "border-white bg-[#0d1117] ring-1 ring-white/50"
-                          : "border-white/10 bg-black/40 hover:border-white/30 hover:bg-white/[0.02]"
-                      }`}
-                    >
-                      {/* Browser Frame Header (Image 1 style) */}
-                      <div className="px-3 py-2 border-b border-white/10 bg-white/[0.03] flex items-center justify-between">
-                        <div className="flex items-center gap-1">
-                          <span className="w-2 h-2 rounded-full bg-neutral-700" />
-                          <span className="w-2 h-2 rounded-full bg-neutral-700" />
-                          <span className="w-2 h-2 rounded-full bg-neutral-700" />
-                        </div>
-                        <span className="text-[10px] font-mono text-neutral-400">
-                          Track 0{idx + 1}
-                        </span>
-                      </div>
-
-                      <div className="p-4 space-y-2">
-                        <h4 className="text-sm font-bold text-white group-hover:text-cyan-300 transition-colors">
-                          {sample.name.split("(")[0].trim()}
-                        </h4>
-                        <p className="text-[11px] font-mono text-neutral-400 truncate">
-                          {sample.name.match(/\((.*?)\)/)?.[1] || "Engineering Track"}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             {/* Target Difficulty Tier (Clean Human Editorial Selector) */}
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold uppercase tracking-wider text-white relative inline-block pb-1 after:absolute after:bottom-0 after:left-0 after:w-full after:h-[2px] after:bg-white">
                   Target Evaluation Tier
                 </h3>
-                {hasActiveProfiling && profilingData && (
+                {hasActiveProfiling && profilingData?.readinessLevel && (
                   <span className="text-xs font-mono text-emerald-400">
                     Calibrated from {profilingData.readinessLevel}
                   </span>
@@ -1109,68 +954,53 @@ export default function MockInterviewPage() {
               {/* Evaluation / Review Panel */}
               <div className="lg:col-span-4">
                 <AnimatePresence mode="wait">
-                  {currentGrade ? (
+                  {gradingError ? (
                     <motion.div
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0 }}
-                      className="rounded-2xl border border-white/10 bg-[#0d1117] p-6 space-y-4 shadow-xl"
+                      className="rounded-2xl border border-rose-500/30 bg-rose-950/20 p-6 space-y-3 shadow-xl"
                     >
-                      <div className="flex items-center justify-between pb-3 border-b border-white/10">
-                        <span className="text-xs font-mono uppercase tracking-wider text-neutral-400">
-                          Evaluator Score
-                        </span>
-                        <span className="font-serif text-2xl font-bold text-white">
-                          {currentGrade.score} <span className="text-sm font-sans text-neutral-500 font-normal">/ 10</span>
-                        </span>
+                      <div className="flex items-center gap-2 text-rose-300 text-xs font-mono uppercase tracking-wider">
+                        <AlertCircle className="w-4 h-4" /> Evaluation Unavailable
                       </div>
-
-                      {currentGrade.isZeroScore && (
-                        <div className="p-3 rounded-xl border border-rose-500/30 bg-rose-950/20 text-xs text-rose-300">
-                          <strong>Zero Score:</strong> Response was empty or did not address the technical prompt.
-                        </div>
-                      )}
-
-                      <div className="space-y-1.5">
-                        <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-400">
-                          Reviewer Assessment
-                        </span>
-                        <p className="text-xs text-neutral-300 leading-relaxed font-sans bg-black/40 p-3.5 rounded-xl border border-white/5">
-                          {currentGrade.feedback}
-                        </p>
-                      </div>
-
-                      {currentGrade.strengths && currentGrade.strengths.length > 0 && (
-                        <div className="space-y-1.5 pt-2">
-                          <span className="text-[11px] font-mono uppercase tracking-wider text-emerald-400">
-                            Key Strengths
-                          </span>
-                          <ul className="text-xs text-neutral-300 space-y-1 list-disc pl-4">
-                            {currentGrade.strengths.map((s, idx) => (
-                              <li key={idx}>{s}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      {currentGrade.gaps && currentGrade.gaps.length > 0 && (
-                        <div className="space-y-1.5 pt-2">
-                          <span className="text-[11px] font-mono uppercase tracking-wider text-amber-400">
-                            Areas to Refine
-                          </span>
-                          <ul className="text-xs text-neutral-300 space-y-1 list-disc pl-4">
-                            {currentGrade.gaps.map((g, idx) => (
-                              <li key={idx}>{g}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
+                      <p className="text-xs text-rose-100/90 leading-relaxed">{gradingError}</p>
+                      <button
+                        type="button"
+                        onClick={handleSubmitAnswer}
+                        disabled={isGrading}
+                        className="w-full py-2.5 rounded-xl border border-rose-400/40 bg-rose-500/20 text-xs font-semibold text-rose-100 hover:bg-rose-500/30 transition-colors cursor-pointer"
+                      >
+                        Retry Evaluation
+                      </button>
+                    </motion.div>
+                  ) : currentGrade ? (
+                    <motion.div
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0 }}
+                      className="rounded-2xl border border-white/10 bg-[#0d1117] p-5 shadow-xl max-h-[680px] overflow-y-auto"
+                    >
+                      <EvaluationCriteriaPanel
+                        score={currentGrade.score}
+                        grade={currentGrade.grade}
+                        isZeroScore={currentGrade.isZeroScore}
+                        isKeywordOnly={currentGrade.isKeywordOnly}
+                        evaluationSource={currentGrade.evaluationSource}
+                        criteria={currentGrade.criteria}
+                        overallFeedback={currentGrade.overall_feedback || currentGrade.feedback}
+                        correctPoints={currentGrade.correct_points || currentGrade.strengths || []}
+                        missingPoints={currentGrade.missing_points || []}
+                        incorrectPoints={currentGrade.incorrect_points || []}
+                        improvementSuggestions={currentGrade.improvement_suggestions || []}
+                        idealAnswer={currentGrade.ideal_answer || ""}
+                      />
                     </motion.div>
                   ) : (
                     <div className="rounded-2xl border border-white/10 bg-[#0d1117] p-8 flex flex-col items-center justify-center text-center space-y-3 min-h-[220px]">
                       <Target className="w-8 h-8 text-neutral-600" />
                       <p className="text-xs font-mono text-neutral-400 max-w-xs leading-relaxed">
-                        Submit your technical response to review strict 0&ndash;10 feedback and areas of refinement.
+                        Submit your technical response to review weighted 5-criterion feedback, misconceptions, missing concepts, and an ideal answer.
                       </p>
                     </div>
                   )}
@@ -1319,9 +1149,20 @@ export default function MockInterviewPage() {
                         </span>
                         <p className="italic">{rec.answer}</p>
                       </div>
-                      <p className="text-xs text-neutral-400 font-sans">
-                        <strong className="text-neutral-200">Reviewer Note:</strong> {rec.feedback}
-                      </p>
+                      <EvaluationCriteriaPanel
+                        score={rec.score}
+                        grade={rec.grade}
+                        isKeywordOnly={rec.isKeywordOnly}
+                        evaluationSource={rec.evaluationSource}
+                        criteria={rec.criteria}
+                        overallFeedback={rec.feedback}
+                        correctPoints={rec.correct_points || []}
+                        missingPoints={rec.missing_points || []}
+                        incorrectPoints={rec.incorrect_points || []}
+                        improvementSuggestions={rec.improvement_suggestions || []}
+                        idealAnswer={rec.ideal_answer || ""}
+                        compact
+                      />
                     </div>
                   </div>
                 ))}

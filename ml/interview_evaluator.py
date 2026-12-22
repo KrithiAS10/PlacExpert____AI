@@ -101,19 +101,66 @@ SUGGESTIONS_MAP = {
 }
 
 
+def _is_keyword_only(text: str) -> bool:
+    """Detect raw keyword lists or answers without explanatory verbs/connectors."""
+    import re
+    clean = text.strip()
+    if len(clean) < 5:
+        return True
+    words = re.findall(r"[a-zA-Z0-9.#+/]+", clean.lower())
+    if len(words) < 3:
+        return True
+    connectors = {
+        "is", "are", "was", "were", "be", "has", "have", "does", "do", "can", "cannot",
+        "will", "would", "because", "since", "while", "whereas", "unlike", "allows",
+        "enables", "prevents", "uses", "use", "using", "runs", "run", "renders", "works",
+        "stores", "fetches", "sends", "returns", "creates", "defines", "handles", "means",
+        "helps", "requires", "supports", "provides", "avoids", "reduces", "improves",
+        "when", "which", "that", "without", "instead", "however", "therefore",
+    }
+    hits = sum(1 for w in words if w in connectors)
+    if hits == 0:
+        return True
+    segments = [s.strip() for s in re.split(r"[,;\n|•]+", clean) if s.strip()]
+    if len(segments) >= 3 and sum(1 for s in segments if len(s.split()) <= 3) / len(segments) >= 0.75:
+        if hits <= 1 and hits / len(words) < 0.12:
+            return True
+    return False
+
+
 def evaluate_answer(domain: str, question: str, user_answer: str, question_idx: int = None) -> dict:
     """
-    Evaluate a mock interview answer using semantic similarity.
-
-    Args:
-        domain: Interview domain (DSA, DBMS, OS, CN, Web Development)
-        question: The interview question asked
-        user_answer: The student's answer text
-        question_idx: Optional index into INTERVIEW_BANK for the domain
-
-    Returns:
-        Evaluation dictionary with scores, strengths, weaknesses, etc.
+    Evaluate a mock interview answer using semantic similarity with keyword-stuffing safeguards.
     """
+    trimmed = (user_answer or "").strip()
+    if not trimmed or len(trimmed.split()) < 3:
+        return {
+            "similarity_score": 0.0,
+            "interview_score": 0.0,
+            "concept_coverage": 0.0,
+            "strengths": [],
+            "weaknesses": ["Response is empty or too short to demonstrate understanding."],
+            "missing_concepts": [],
+            "mentioned_concepts": [],
+            "suggestions": [SUGGESTIONS_MAP.get(domain, "Explain the core concept clearly.")],
+            "domain": domain,
+            "is_keyword_only": False,
+        }
+
+    if _is_keyword_only(trimmed):
+        return {
+            "similarity_score": 0.0,
+            "interview_score": 1.0,
+            "concept_coverage": 0.0,
+            "strengths": [],
+            "weaknesses": ["Keyword-only response detected — listing technical terms does not explain the concept."],
+            "missing_concepts": ["Explanation of how and why the concept works"],
+            "mentioned_concepts": [],
+            "suggestions": ["Write complete sentences explaining the mechanism rather than listing keywords."],
+            "domain": domain,
+            "is_keyword_only": True,
+        }
+
     model = _get_model()
 
     # Find matching question in the bank
@@ -203,25 +250,14 @@ def evaluate_answer(domain: str, question: str, user_answer: str, question_idx: 
 
 
 def _generic_evaluation(domain: str, user_answer: str) -> dict:
-    """Fallback evaluation when no matching question is found in the bank."""
-    word_count = len(user_answer.split())
-
-    if word_count > 80:
-        score = 7.0
-        strengths = ["Detailed response provided"]
-    elif word_count > 30:
-        score = 5.0
-        strengths = ["Reasonable explanation length"]
-    else:
-        score = 3.0
-        strengths = ["Attempted the question"]
-
+    """Honest response when no matching reference answer exists (no word-count score fabrication)."""
     return {
-        "similarity_score": 0.0,
-        "interview_score": score,
-        "concept_coverage": 0.0,
-        "strengths": strengths,
-        "weaknesses": ["Could not match to reference — manual review recommended"],
+        "error": "reference_unavailable",
+        "similarity_score": None,
+        "interview_score": None,
+        "concept_coverage": None,
+        "strengths": [],
+        "weaknesses": ["No reference rubric available for this question — use the AI evaluator for accurate scoring."],
         "missing_concepts": [],
         "mentioned_concepts": [],
         "suggestions": [SUGGESTIONS_MAP.get(domain, "Keep practicing!")],

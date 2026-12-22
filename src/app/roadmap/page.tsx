@@ -288,17 +288,28 @@ export default function RoadmapPage() {
   const [askedQuestionsHistory, setAskedQuestionsHistory] = useState<Record<string, string[]>>({});
   const [taskTrialCounts, setTaskTrialCounts] = useState<Record<string, number>>({});
   const [loadingQuestions, setLoadingQuestions] = useState(false);
+  const inflightPrefetchRef = React.useRef<Record<string, Promise<QuestionItem[]> | undefined>>({});
+  const taskPoolRef = React.useRef<Record<string, QuestionItem[]>>({});
+  const usedVerificationRef = React.useRef<string[]>([]);
+
+  useEffect(() => {
+    taskPoolRef.current = taskQuestionsPool;
+  }, [taskQuestionsPool]);
+
+  useEffect(() => {
+    usedVerificationRef.current = verificationUsedQuestions;
+  }, [verificationUsedQuestions]);
 
   // ── Fetch fresh, non-repeating Gemini questions for a task ──
   const fetchFreshQuestions = async (
     task: Task,
     count = 5,
-    excludeList: string[] = []
+    excludeList: string[] = [],
+    silent = false
   ): Promise<QuestionItem[]> => {
-    setLoadingQuestions(true);
+    if (!silent) setLoadingQuestions(true);
     const existingAsked = askedQuestionsHistory[task.id] || [];
-    const allPreviouslyAsked = Object.values(askedQuestionsHistory).flat();
-    const combinedExclude = Array.from(new Set([...allPreviouslyAsked, ...existingAsked, ...excludeList]));
+    const combinedExclude = Array.from(new Set([...existingAsked, ...excludeList]));
     const nextTrial = (taskTrialCounts[task.id] || 0) + 1;
 
     try {
@@ -311,7 +322,7 @@ export default function RoadmapPage() {
           role: user?.domainInterest || "",
           language: user?.preferredLang || "",
           count,
-          excludeQuestions: combinedExclude,
+          excludeQuestions: combinedExclude.slice(-15),
           trial: nextTrial,
         }),
       });
@@ -337,7 +348,7 @@ export default function RoadmapPage() {
     } catch (e) {
       console.warn("Failed to fetch fresh AI questions:", e);
     } finally {
-      setLoadingQuestions(false);
+      if (!silent) setLoadingQuestions(false);
     }
 
     const fallback = getQuizQuestionsForTask(task.title, task.type, combinedExclude);
@@ -348,6 +359,32 @@ export default function RoadmapPage() {
     return fallback;
   };
 
+  // ── Silently prefetch a pool of questions in the background so verification opens instantly ──
+  const prefetchTaskQuestions = (task: Task, count = 6): Promise<QuestionItem[]> => {
+    const existing = inflightPrefetchRef.current[task.id];
+    if (existing) return existing;
+
+    const promise = fetchFreshQuestions(task, count, usedVerificationRef.current, true)
+      .then((fresh) => {
+        if (fresh.length > 0) {
+          setTaskQuestionsPool((prev) => {
+            const current = prev[task.id] || [];
+            const seen = new Set(current.map((q) => q.q.trim().toLowerCase()));
+            const merged = [...current, ...fresh.filter((q) => !seen.has(q.q.trim().toLowerCase()))];
+            taskPoolRef.current = { ...taskPoolRef.current, [task.id]: merged };
+            return { ...prev, [task.id]: merged };
+          });
+        }
+        return fresh;
+      })
+      .finally(() => {
+        delete inflightPrefetchRef.current[task.id];
+      });
+
+    inflightPrefetchRef.current[task.id] = promise;
+    return promise;
+  };
+
   // ── Open the Verification Checkpoint Modal with dynamic AI questions ──
   const openVerificationModal = async (task: Task) => {
     if (!visitedLinks[task.id]) {
@@ -355,29 +392,35 @@ export default function RoadmapPage() {
       return;
     }
     setShowProofModal(true);
-    setLoadingQuestions(true);
     setProofError(null);
     setCheckpointSelectedOpt(null);
     setCheckpointFeedback(null);
 
-    const existingPool = (taskQuestionsPool[task.id] || []).filter(
-      (q) => !verificationUsedQuestions.includes(q.q)
-    );
+    const getUnseen = (pool: QuestionItem[]) =>
+      pool.filter((q) => !usedVerificationRef.current.includes(q.q));
 
+    let existingPool = getUnseen(taskPoolRef.current[task.id] || []);
     let nextQ: QuestionItem | null = existingPool[0] || null;
 
     if (!nextQ) {
-      const fresh = await fetchFreshQuestions(task, 6, verificationUsedQuestions);
-      nextQ = fresh[0] || getNextVerificationQuestion(task.title, task.type, verificationUsedQuestions);
-      setTaskQuestionsPool((prev) => ({
-        ...prev,
-        [task.id]: [...(prev[task.id] || []), ...fresh],
-      }));
+      setLoadingQuestions(true);
+      const pending = inflightPrefetchRef.current[task.id];
+      const fresh = pending ? await pending : await prefetchTaskQuestions(task, 6);
+      existingPool = getUnseen([...(taskPoolRef.current[task.id] || []), ...fresh]);
+      nextQ = existingPool[0] || getNextVerificationQuestion(task.title, task.type, usedVerificationRef.current);
+      setLoadingQuestions(false);
     }
 
     setActiveVerificationQ(nextQ);
     setVerificationUsedQuestions((prev) => (prev.includes(nextQ!.q) ? prev : [...prev, nextQ!.q]));
-    setLoadingQuestions(false);
+    usedVerificationRef.current = usedVerificationRef.current.includes(nextQ.q)
+      ? usedVerificationRef.current
+      : [...usedVerificationRef.current, nextQ.q];
+
+    // Keep at least 3 unseen questions warm in the background for instant Q2-Q5 transitions
+    if (existingPool.length <= 2) {
+      void prefetchTaskQuestions(task, 5);
+    }
   };
 
   const [showExitModal, setShowExitModal] = useState(false);
@@ -422,9 +465,40 @@ export default function RoadmapPage() {
     fetchRoadmapData();
   }, []);
 
+  // ── Pre-warm verification questions for the active task as soon as roadmap loads ──
+  useEffect(() => {
+    if (!roadmap || !user) return;
+    const sorted = [...roadmap.phases]
+      .sort((a, b) => a.order - b.order)
+      .flatMap((p) => [...p.tasks].sort((a, b) => a.day - b.day));
+    const activeTask = sorted.find((t) => t.status !== "COMPLETED");
+    if (!activeTask) return;
+
+    const currentSolved = solvedCounts[activeTask.id] ?? activeTask._count?.solvedProblems ?? 0;
+    if (currentSolved >= REQUIRED_SOLVED) return;
+
+    const unseenCount = (taskPoolRef.current[activeTask.id] || []).filter(
+      (q) => !usedVerificationRef.current.includes(q.q)
+    ).length;
+
+    if (unseenCount === 0 && !inflightPrefetchRef.current[activeTask.id]) {
+      void prefetchTaskQuestions(activeTask, 6);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roadmap, user]);
+
   // ── Track external platform link visit ──
   const handleLinkVisit = (taskId: string) => {
     setVisitedLinks(prev => ({ ...prev, [taskId]: true }));
+    const task = todayTaskRef.current;
+    if (task && task.id === taskId) {
+      const unseenCount = (taskPoolRef.current[taskId] || []).filter(
+        (q) => !usedVerificationRef.current.includes(q.q)
+      ).length;
+      if (unseenCount <= 2) {
+        void prefetchTaskQuestions(task, 6);
+      }
+    }
   };
 
   // ── Evaluate checkpoint question and submit proof to mark solved ──
@@ -452,31 +526,33 @@ export default function RoadmapPage() {
         setTimeout(async () => {
           const task = todayTaskRef.current;
           if (!task) return;
-          const available = (taskQuestionsPool[task.id] || []).filter(
-            (q) => !verificationUsedQuestions.includes(q.q) && q.q !== activeQuestion.q
+          const used = [...usedVerificationRef.current, activeQuestion.q];
+          const available = (taskPoolRef.current[task.id] || []).filter(
+            (q) => !used.includes(q.q)
           );
 
           let freshQ: QuestionItem;
           if (available.length > 0) {
             freshQ = available[0];
           } else {
-            const newlyFetched = await fetchFreshQuestions(task, 4, [
-              ...verificationUsedQuestions,
-              activeQuestion.q,
-            ]);
-            freshQ = newlyFetched[0] || getNextVerificationQuestion(task.title, task.type, verificationUsedQuestions);
-            setTaskQuestionsPool((prev) => ({
-              ...prev,
-              [task.id]: [...(prev[task.id] || []), ...newlyFetched],
-            }));
+            const newlyFetched = await prefetchTaskQuestions(task, 5);
+            const refreshed = newlyFetched.filter((q) => !used.includes(q.q));
+            freshQ = refreshed[0] || getNextVerificationQuestion(task.title, task.type, used);
           }
 
           setActiveVerificationQ(freshQ);
           setVerificationUsedQuestions((prev) => (prev.includes(freshQ.q) ? prev : [...prev, freshQ.q]));
+          usedVerificationRef.current = usedVerificationRef.current.includes(freshQ.q)
+            ? usedVerificationRef.current
+            : [...usedVerificationRef.current, freshQ.q];
           setCheckpointSelectedOpt(null);
           setCheckpointFeedback(null);
           setProofError(null);
-        }, 1600);
+
+          if (available.length <= 2) {
+            void prefetchTaskQuestions(task, 5);
+          }
+        }, 1200);
         return;
       }
     }
@@ -511,28 +587,31 @@ export default function RoadmapPage() {
           setTimeout(async () => {
             const task = todayTaskRef.current;
             if (!task) return;
-            const available = (taskQuestionsPool[task.id] || []).filter(
-              (q) => !verificationUsedQuestions.includes(q.q)
+            const available = (taskPoolRef.current[task.id] || []).filter(
+              (q) => !usedVerificationRef.current.includes(q.q)
             );
 
             let freshQ: QuestionItem;
             if (available.length > 0) {
               freshQ = available[0];
             } else {
-              const newlyFetched = await fetchFreshQuestions(task, 4, verificationUsedQuestions);
-              freshQ = newlyFetched[0] || getNextVerificationQuestion(task.title, task.type, verificationUsedQuestions);
-              setTaskQuestionsPool((prev) => ({
-                ...prev,
-                [task.id]: [...(prev[task.id] || []), ...newlyFetched],
-              }));
+              const newlyFetched = await prefetchTaskQuestions(task, 5);
+              const refreshed = newlyFetched.filter((q) => !usedVerificationRef.current.includes(q.q));
+              freshQ = refreshed[0] || getNextVerificationQuestion(task.title, task.type, usedVerificationRef.current);
             }
 
             setActiveVerificationQ(freshQ);
             setVerificationUsedQuestions((prev) => (prev.includes(freshQ.q) ? prev : [...prev, freshQ.q]));
+            usedVerificationRef.current = usedVerificationRef.current.includes(freshQ.q)
+              ? usedVerificationRef.current
+              : [...usedVerificationRef.current, freshQ.q];
             setCheckpointSelectedOpt(null);
             setCheckpointFeedback(null);
-            fetchRoadmapData();
-          }, 800);
+
+            if (available.length <= 2) {
+              void prefetchTaskQuestions(task, 5);
+            }
+          }, 500);
         } else {
           // All 5 completed!
           setCheckpointFeedback({

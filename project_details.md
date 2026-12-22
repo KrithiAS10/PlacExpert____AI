@@ -366,7 +366,8 @@ erDiagram
 - **Route:** `/mock-interview`
 - **Features:**
   - **Resume Ingestion:** Upload PDF, DOCX, or paste text to extract technical skills, projects, and architecture decisions.
-  - **Sample Profiles:** Pre-configured profiles (Full Stack, Backend Systems, Frontend Specialist) for instant testing.
+  - **Profile Context:** Uses the signed-in user's saved profiling data and latest uploaded resume data when available. Missing values stay empty; the interface does not insert sample candidates, projects, or engineering tracks.
+  - **Setup UI:** Shows profiling details and evaluation tier. The Projects & Experience section and sample engineering track presets have been removed.
   - **Adaptive Questioning:** Generates Junior (L1), Mid (L2), or Senior (L3) questions dynamically based on student responses.
   - **Voice & Speech Recognition:** Live Web Speech API speech-to-text with auto-punctuation, microphone visualizer, and SpeechSynthesis audio readout.
   - **Deep Answer Grading:** Grades responses on Technical Correctness (0-100), Relevance, Clarity, Completeness, and Confidence.
@@ -387,11 +388,11 @@ erDiagram
 
 ### 6.8 Performance Analytics & Insights Dashboard
 - **Route:** `/analytics` (Component: `AnalyticsClient.tsx`)
-- **Visualizations (Recharts):**
-  - Historical Readiness Score Progression (Area Chart).
-  - Activity & Problem Solving Heatmap (Weekly / Monthly distributions).
-  - Subject Mastery & Weakness Distribution (Bar & Radar Charts).
-  - Roadmap Phase Completion Velocity.
+- **Current dashboard metrics and charts:** Overall readiness percentage, estimated study hours, solved-problem record count, topic completion clarity estimate, skill completion bars from roadmap tasks, Theory/Coding/System Design task distribution, and recent mock interview scores. The page can export a report for printing or PDF saving.
+- **Readiness scale:** `User.readinessScore` is stored as a 0–10 score. Profiling initializes it from the predicted readiness tier (2.0, 4.2, 6.5, or 8.8); task completion computes a score from that tier baseline and total completed roadmap-task ratio, up to 10, and keeps the strongest current score. Interview reports and mock-interview sessions can raise it when their normalized score exceeds it. Analytics displays the score as a percentage by multiplying by 10; the underlying score remains 0–10.
+- **Refresh behavior:** The server page loads current user and analytics records. The client refreshes server data on browser focus and every 5 seconds while open. Task completion and interview saving write readiness snapshots so refreshed analytics reflects those changes.
+- **Active day and streak:** A day counts only when at least one roadmap task is completed or a solved problem is recorded on that calendar date (Asia/Kolkata). Roadmap `currentDay` advances by distinct active dates since the active roadmap was created; missed dates do not advance it. The streak counts consecutive active dates through today and is zero if today has no activity.
+- **Study time:** This is estimated from completed task type (topic 1.5 hours, problem 0.5 hours, mock 1 hour), not measured session time.
 
 ### 6.9 Curated Learning Resources
 - **Route:** `/resources`
@@ -434,20 +435,16 @@ erDiagram
 ## 8. AI / ML & LLM Intelligence Layer
 
 ### 8.1 ML Readiness Classifier & Bayesian Domain Mapping (Python)
-- **Script:** `ml/predict.py`
-- **Execution:** Invoked asynchronously via Node.js `child_process.spawn`.
-- **Classification Engine:** Pre-trained XGBoost Classifier (`ml/advanced_analytics.pkl` / `ml/readiness_model.pkl`) trained on `student_dataset.csv`.
-- **Feature Mapping:** Maps student profiling answers into encoded vectors:
-  - `Academic_Year`, `DSA_Problems`, `Projects_Exposure`, `Core_CS_Strength`, `Coding_Platform`, `Aptitude_Confidence`, `Comm_Confidence`, `Coding_Confidence`, `Daily_Study_Time`.
-- **Readiness Labels:**
-  1. *Just Starting* (Baseline: 2.0)
-  2. *Learning Basics* (Baseline: 4.0)
-  3. *Actively Practicing* (Baseline: 6.0)
-  4. *Ready for Interviews* (Baseline: 8.0)
-- **Bayesian Domain Inference:** Calculates log-posterior probabilities $P(\text{Domain} \mid \text{Answers})$ across Web Dev, Full Stack, Data Science, AI/ML, Cloud/DevOps, and Mobile Development.
+- **Active entry point:** `src/app/api/predict/route.ts` runs `ml/predict.py`, which loads `ml/advanced_analytics.pkl`.
+- **XGBoost readiness classifier:** `ml/advanced_model.py` trains a multiclass XGBoost model from root `student_dataset.csv`. Inputs are domain interest, target company, core CS strength, coding platform, project exposure, aptitude level, and communication confidence. The label is `Readiness_Level` (four questionnaire tiers). It predicts the initial tier during profiling. The API maps that tier to an initial 0–10 score: 2.0, 4.2, 6.5, or 8.8.
+- **Why XGBoost:** The inputs are categorical tabular answers with interactions. Boosted trees model those interactions and run efficiently without requiring a large neural network or text corpus. `ml/train_readiness.py` compares Decision Tree and Random Forest and tunes XGBoost with weighted F1. That pipeline writes `ml/models/readiness_model.pkl`; the live `ml/predict.py` path instead uses `ml/advanced_analytics.pkl`. The checked-in comparison report has perfect Random Forest and XGBoost scores, so these results are not evidence of real-world generalization until dataset size, provenance, and leakage are checked.
+- **Bayesian domain mapping:** The active artifact also stores domain priors and categorical conditionals from root `student_dataset.csv`. `ml/predict.py` computes domain ranking from these probabilities. When the user explicitly selects a domain, code assigns it 0.85 probability and rescales the rest to 0.15; treat this as a ranking/fallback, not an independent measurement of domain fit.
+- **Dataset locations:** Root `student_dataset.csv` has the legacy schema used by `ml/advanced_model.py` and `ml/predict.py`. `ml/datasets/student_dataset.csv` has the newer schema used by `ml/train_readiness.py` and `ml/bayesian_recommendation.py` (`Academic_Year`, `DSA_Count`, `Projects`, `Aptitude`, etc.). These CSVs are training/reference inputs, not live user activity logs. Individual task completion, solved problems, and readiness snapshots are stored in SQLite through Prisma (`Task`, `SolvedProblem`, `Analytics`, and `Activity`).
+- **Secondary Random Forest:** `ml/train_model.py` trains a RandomForestClassifier from the root CSV and saves `ml/readiness_model.pkl`; this legacy artifact is not loaded by the active `ml/predict.py` route.
 
 ### 8.2 Multi-Provider LLM Service Architecture
 - **Module:** `src/lib/llm-service.ts` & `src/lib/interview/ai-provider.ts`
+- **Model role:** Hosted Gemini, OpenAI, and Groq LLMs generate and evaluate interview content; they are API services, not models trained or fine-tuned in this repository. The provider chain lets the app use configured services and fall back to other providers or local deterministic logic.
 - **Cascading Fallback Chain:**
   1. **Google Gemini:** `gemini-2.0-flash` -> `gemini-1.5-flash` -> `gemini-1.5-pro` (Using structured JSON response mode).
   2. **OpenAI:** `gpt-4o-mini` -> `gpt-4o`.
@@ -473,7 +470,7 @@ erDiagram
 ### 8.5 Sentence Transformer Semantic Evaluation (Legacy ML)
 - **Script:** `ml/interview_evaluator.py`
 - **Model:** `sentence-transformers/all-MiniLM-L6-v2`
-- **Mechanism:** Computes semantic cosine similarity between candidate responses and reference model answers in `INTERVIEW_BANK`, identifying mentioned vs. missing technical concepts.
+- **Type and purpose:** A pretrained deep-learning sentence embedding Transformer (MiniLM), used by `POST /api/mock-interview/evaluate` to compare responses with the script's built-in `INTERVIEW_BANK` using cosine similarity and concept checks. The compact MiniLM encoder is used for lower inference cost and latency than a larger general-purpose language model for this embedding task; keyword and concept checks supplement semantic similarity. It is separate from the formal interview evaluator, which uses the TypeScript evaluation engine and configured LLM providers. This repository does not train a project-specific neural network.
 
 ---
 

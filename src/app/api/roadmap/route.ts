@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { cookies } from 'next/headers';
-import { getLearningStreak } from '@/lib/learning-streak';
+import { getLearningStreak, getWorkedDayCount } from '@/lib/learning-streak';
 
 export async function GET() {
   try {
@@ -44,9 +44,6 @@ export async function GET() {
       where: { userId: user.id }
     });
 
-    // Keep roadmap progress tied to calendar days, not the next uncompleted task.
-    // This means a two-day roadmap remains on Day 1 on its first day and changes
-    // to Day 2 when the learner returns on the following calendar day.
     let currentDay = user.currentDay || 1;
     let dayAdvanced = false;
     let newStreak = user.streak || 0;
@@ -58,15 +55,22 @@ export async function GET() {
       totalDays = roadmapTasks.length
         ? Math.max(...roadmapTasks.map((task) => task.day))
         : 1;
-      const createdDate = new Date(activeRoadmap.createdAt);
-      const today = new Date();
-      createdDate.setHours(0, 0, 0, 0);
-      today.setHours(0, 0, 0, 0);
-      const calendarDays = Math.floor((today.getTime() - createdDate.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-      // A course completion can move the learner straight to the start of the
-      // next course (for example, Day 5 → Day 7). Calendar time can advance
-      // that value, but must not move it backward.
-      const newDay = Math.min(totalDays, Math.max(1, calendarDays, user.currentDay || 1));
+      const [completedTaskActivity, solvedActivity] = await Promise.all([
+        prisma.activity.findMany({
+          where: { userId: user.id, action: "Completed roadmap task", timestamp: { gte: activeRoadmap.createdAt } },
+          select: { timestamp: true },
+        }),
+        prisma.solvedProblem.findMany({
+          where: { userId: user.id, solvedAt: { gte: activeRoadmap.createdAt } },
+          select: { solvedAt: true },
+        }),
+      ]);
+      const activeDates = [
+        ...completedTaskActivity.map((activity) => activity.timestamp),
+        ...solvedActivity.map((activity) => activity.solvedAt),
+      ];
+      const workedDays = getWorkedDayCount(activeDates, activeRoadmap.createdAt);
+      const newDay = Math.min(totalDays, workedDays + 1);
 
       if (newDay > user.currentDay) {
         dayAdvanced = true;
@@ -88,12 +92,12 @@ export async function GET() {
       }
     }
 
-    const learningActivity = await prisma.solvedProblem.findMany({
-      where: { userId: user.id },
-      select: { solvedAt: true }
-    });
+    const [learningActivity, completedTaskActivity] = await Promise.all([
+      prisma.solvedProblem.findMany({ where: { userId: user.id }, select: { solvedAt: true } }),
+      prisma.activity.findMany({ where: { userId: user.id, action: "Completed roadmap task" }, select: { timestamp: true } }),
+    ]);
     const learningProgress = getLearningStreak(
-      learningActivity.map((activity) => activity.solvedAt)
+      [...learningActivity.map((activity) => activity.solvedAt), ...completedTaskActivity.map((activity) => activity.timestamp)]
     );
     newStreak = learningProgress.streak;
     learnedToday = learningProgress.learnedToday;

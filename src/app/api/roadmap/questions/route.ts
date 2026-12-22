@@ -2,11 +2,13 @@ import { NextResponse } from "next/server";
 import { getQuizQuestionsForTask, QuestionItem } from "@/app/roadmap/questionsData";
 
 const GEMINI_MODELS = [
-  "gemini-3.5-flash",
+  "gemini-3.1-flash-lite",
   "gemini-3.8-flash",
+  "gemini-3.5-flash",
   "gemini-flash-latest",
-  "gemini-3.1-flash-lite"
 ];
+
+const MODEL_TIMEOUT_MS = 6000;
 
 export async function POST(req: Request) {
   try {
@@ -32,50 +34,37 @@ Never repeat or rephrase questions that have already been asked.`;
       const excludeList: string[] = Array.isArray(excludeQuestions) ? excludeQuestions.filter(Boolean) : [];
       const excluded = new Set(excludeList.map(normalizeQuestion));
       const excludeClause = excludeList.length > 0
-        ? `\nCRITICAL REQUIREMENT — ZERO REPETITION:\nDo NOT repeat or rephrase ANY of these ${excludeList.length} questions already shown to the student:\n${excludeList.slice(-25).map((q: string) => `❌ "${q}"`).join("\n")}\nYou MUST generate COMPLETELY FRESH questions covering different aspects, edge cases, problem patterns, or real-world implementation nuances of "${taskTitle}".`
+        ? `\nDo NOT repeat or rephrase any of these:\n${excludeList.slice(-15).map((q: string) => `- "${q}"`).join("\n")}\n`
         : "";
 
-      const userPrompt = `Generate exactly ${count} completely fresh, unique multiple-choice verification questions specifically tailored to evaluate understanding of the following task:
-
-Topic: "${taskTitle}"
-Category / Type: "${taskType}"
-Phase in Roadmap: "${phase}"
-Target Career Track: "${role || 'Software Engineer'}"
-Preferred Language / Stack: "${language || 'General'}"
-Attempt / Trial #: ${trial}
-Entropy Seed: ${Date.now()}_${Math.random().toString(36).substring(5)}
+      const userPrompt = `Generate exactly ${count} fresh, unique MCQs to verify understanding of:
+Topic: "${taskTitle}" | Type: "${taskType}" | Phase: "${phase}" | Track: "${role || "Software Engineer"}" | Stack: "${language || "General"}" | Trial: ${trial} | Seed: ${Date.now()}_${Math.random().toString(36).substring(5)}
 ${excludeClause}
+Rules:
+- Focus strictly on "${taskTitle}". Cover varied concepts, edge cases, and practical usage.
+- 4 distinct options per question, 1 unequivocally correct ("correct": 0..3).
+- Concise 1-sentence "explanation".
 
-Guidelines:
-1. Every question must be directly focused on "${taskTitle}". Do NOT generate generic or unrelated questions.
-2. Every question must be NEW and not duplicate any previous questions.
-3. Provide 4 distinct options (0 to 3) per question. Exactly one option must be unequivocally correct.
-4. Provide the 0-indexed number for "correct" (0, 1, 2, or 3).
-5. Provide a clear, educational "explanation" of why that option is correct.
+JSON schema:
+{"questions":[{"q":"...?","options":["A","B","C","D"],"correct":0,"explanation":"..."}]}`;
 
-Output JSON:
-{
-  "questions": [
-    {
-      "q": "Direct question about ${taskTitle}?",
-      "options": ["Option A", "Option B", "Option C", "Option D"],
-      "correct": 0,
-      "explanation": "Clear explanation of why option 0 is the correct answer."
-    }
-  ]
-}`;
+      const maxOutputTokens = Math.min(2048, Math.max(800, count * 280));
 
       for (const model of GEMINI_MODELS) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), MODEL_TIMEOUT_MS);
         try {
           const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
           const res = await fetch(endpoint, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
             body: JSON.stringify({
               system_instruction: { parts: [{ text: systemPrompt }] },
               contents: [{ parts: [{ text: userPrompt }] }],
               generationConfig: {
                 temperature: 0.85,
+                maxOutputTokens,
                 responseMimeType: "application/json",
               },
             }),
@@ -121,7 +110,9 @@ Output JSON:
             });
           }
         } catch (err: any) {
-          console.warn(`Gemini (${model}) questions error:`, err?.message || err);
+          console.warn(`Gemini (${model}) questions error:`, err?.name === "AbortError" ? `timed out after ${MODEL_TIMEOUT_MS}ms` : (err?.message || err));
+        } finally {
+          clearTimeout(timeoutId);
         }
       }
     }

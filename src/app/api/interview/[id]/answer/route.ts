@@ -84,6 +84,18 @@ export async function POST(
     // Evaluate the answer
     const evaluation = await evaluateAnswer(generatedQ, answer.trim(), parsedResume, durationSeconds);
 
+    // Do NOT persist fabricated scores when the AI provider is unavailable
+    if (evaluation.evaluationSource === "unavailable") {
+      return NextResponse.json(
+        {
+          error: evaluation.error || "AI evaluation could not be completed. Please retry.",
+          evaluationSource: "unavailable",
+          message: evaluation.feedback,
+        },
+        { status: 503 }
+      );
+    }
+
     // Save answer to DB
     const savedAnswer = await prisma.interviewAnswer.create({
       data: {
@@ -202,6 +214,22 @@ export async function POST(
       answerId: savedAnswer.id,
       evaluation: {
         score: evaluation.score,
+        grade: evaluation.grade,
+        evaluationSource: evaluation.evaluationSource,
+        isZeroScore: evaluation.isZeroScore,
+        isKeywordOnly: evaluation.isKeywordOnly,
+        criteria: evaluation.criteria,
+        technicalCorrectness: evaluation.technicalCorrectness,
+        relevance: evaluation.relevance,
+        clarity: evaluation.clarity,
+        completeness: evaluation.completeness,
+        confidence: evaluation.confidence,
+        correct_points: evaluation.correct_points ?? evaluation.strengths,
+        missing_points: evaluation.missing_points ?? evaluation.knowledgeGaps,
+        incorrect_points: evaluation.incorrect_points ?? [],
+        improvement_suggestions: evaluation.improvement_suggestions ?? [],
+        ideal_answer: evaluation.ideal_answer ?? "",
+        overall_feedback: evaluation.overall_feedback ?? evaluation.feedback,
         feedback: evaluation.feedback,
         strengths: evaluation.strengths,
         weaknesses: evaluation.weaknesses,

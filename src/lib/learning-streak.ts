@@ -18,6 +18,12 @@ function previousDay(key: string): string {
   return date.toISOString().slice(0, 10);
 }
 
+export function getWorkedDayCount(activityDates: Date[], since: Date, now = new Date()): number {
+  const firstDay = dayKey(since);
+  const today = dayKey(now);
+  return new Set(activityDates.map(dayKey).filter((key) => key >= firstDay && key <= today)).size;
+}
+
 export function getLearningStreak(activityDates: Date[], now = new Date()) {
   const activeDays = new Set(activityDates.map(dayKey));
   const today = dayKey(now);

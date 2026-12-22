@@ -1,15 +1,67 @@
 // src/lib/llm-service.ts
 
-interface LLMResponse {
+export interface LLMCallOptions {
+  temperature?: number;
+  maxOutputTokens?: number;
+  timeoutMs?: number;
+}
+
+export interface LLMResponse {
   raw: string;
   json?: any;
+  provider?: string;
+  model?: string;
+  error?: string;
+}
+
+// Fast, current Gemini model waterfall (ultra-low-latency flash-lite first, with older fallback)
+export const GEMINI_EVAL_MODELS = [
+  "gemini-3.1-flash-lite",
+  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash",
+  "gemini-flash-latest",
+];
+
+function extractJSON(text: string): any | undefined {
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced?.[1]) {
+      try {
+        return JSON.parse(fenced[1].trim());
+      } catch {
+        // continue
+      }
+    }
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(text.slice(start, end + 1));
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
- * Universal caller — tries Gemini (real models), then OpenAI, then Groq.
- * Falls back to { raw: "" } so callers can invoke their local fallback logic.
+ * Universal LLM caller — tries Gemini (active models with timeout & transient retry),
+ * then OpenAI, then Groq. Returns { raw: "", error } when all providers fail.
  */
-export async function callLLM(systemPrompt: string, userPrompt: string): Promise<LLMResponse> {
+export async function callLLM(
+  systemPrompt: string,
+  userPrompt: string,
+  options: LLMCallOptions = {}
+): Promise<LLMResponse> {
+  const temperature = options.temperature ?? 0.2;
+  const maxOutputTokens = options.maxOutputTokens;
+  const timeoutMs = options.timeoutMs ?? 10000;
+
   const geminiKey =
     process.env.GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY ||
@@ -17,12 +69,21 @@ export async function callLLM(systemPrompt: string, userPrompt: string): Promise
   const openaiKey = process.env.OPENAI_API_KEY;
   const groqKey = process.env.GROQ_API_KEY;
 
-  // 1. Try Google Gemini — real, available model names (latest first)
+  const errors: string[] = [];
+
+  // 1. Try Google Gemini — active models first with AbortController timeout
   if (geminiKey) {
-    const models = ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-flash-latest", "gemini-1.5-pro"];
-    for (const model of models) {
+    for (const model of GEMINI_EVAL_MODELS) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
+        const generationConfig: Record<string, unknown> = {
+          temperature,
+          responseMimeType: "application/json",
+        };
+        if (maxOutputTokens) generationConfig.maxOutputTokens = maxOutputTokens;
+
         const payload = {
           system_instruction: {
             parts: [{ text: systemPrompt }],
@@ -32,15 +93,13 @@ export async function callLLM(systemPrompt: string, userPrompt: string): Promise
               parts: [{ text: userPrompt }],
             },
           ],
-          generationConfig: {
-            temperature: 0.2,
-            responseMimeType: "application/json",
-          },
+          generationConfig,
         };
 
         const res = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify(payload),
         });
 
@@ -48,67 +107,37 @@ export async function callLLM(systemPrompt: string, userPrompt: string): Promise
           const data = await res.json();
           const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
           if (text) {
-            try {
-              return { raw: text, json: JSON.parse(text) };
-            } catch {
-              // Try to extract JSON from markdown code blocks
-              const jsonMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/) ||
-                               text.match(/(\{[\s\S]*\})/);
-              if (jsonMatch) {
-                try {
-                  const extracted = (jsonMatch[1] || jsonMatch[0]).trim();
-                  return { raw: text, json: JSON.parse(extracted) };
-                } catch { /* ignore */ }
-              }
-              return { raw: text };
-            }
+            const parsed = extractJSON(text);
+            return {
+              raw: text,
+              json: parsed,
+              provider: "gemini",
+              model,
+            };
           }
+          errors.push(`Gemini (${model}): empty response`);
         } else {
-          const errData = await res.json().catch(() => ({})) as any;
-          console.warn(`Gemini (${model}) returned ${res.status}:`, errData?.error?.message || "");
+          const errData = (await res.json().catch(() => ({}))) as any;
+          const msg = errData?.error?.message || `HTTP ${res.status}`;
+          console.warn(`Gemini (${model}) returned ${res.status}:`, msg);
+          errors.push(`Gemini (${model}): ${msg}`);
         }
-      } catch (err) {
-        console.warn(`Gemini (${model}) call failed:`, err);
+      } catch (err: any) {
+        const msg = err?.name === "AbortError" ? `timed out after ${timeoutMs}ms` : err?.message || String(err);
+        console.warn(`Gemini (${model}) call failed:`, msg);
+        errors.push(`Gemini (${model}): ${msg}`);
+      } finally {
+        clearTimeout(timer);
       }
     }
+  } else {
+    errors.push("GEMINI_API_KEY not configured");
   }
 
-  // 2. Try OpenAI API if key exists
-  if (openaiKey) {
-    try {
-      const res = await fetch("https://api.openai.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${openaiKey}`,
-        },
-        body: JSON.stringify({
-          model: "gpt-4o-mini",
-          temperature: 0.2,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-        }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        const text = data.choices?.[0]?.message?.content || "";
-        try {
-          return { raw: text, json: JSON.parse(text) };
-        } catch {
-          return { raw: text };
-        }
-      }
-    } catch (err) {
-      console.warn("OpenAI API call failed:", err);
-    }
-  }
-
-  // 3. Try Groq API if key exists
+  // 2. Try Groq API if key exists (ultra-fast fallback)
   if (groqKey) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
@@ -116,9 +145,11 @@ export async function callLLM(systemPrompt: string, userPrompt: string): Promise
           "Content-Type": "application/json",
           Authorization: `Bearer ${groqKey}`,
         },
+        signal: controller.signal,
         body: JSON.stringify({
           model: "llama-3.3-70b-versatile",
-          temperature: 0.2,
+          temperature,
+          ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
           response_format: { type: "json_object" },
           messages: [
             { role: "system", content: systemPrompt },
@@ -130,54 +161,98 @@ export async function callLLM(systemPrompt: string, userPrompt: string): Promise
       if (res.ok) {
         const data = await res.json();
         const text = data.choices?.[0]?.message?.content || "";
-        try {
-          return { raw: text, json: JSON.parse(text) };
-        } catch {
-          return { raw: text };
+        if (text) {
+          return {
+            raw: text,
+            json: extractJSON(text),
+            provider: "groq",
+            model: "llama-3.3-70b-versatile",
+          };
         }
+      } else {
+        errors.push(`Groq: HTTP ${res.status}`);
       }
-    } catch (err) {
+    } catch (err: any) {
+      errors.push(`Groq: ${err?.message || err}`);
       console.warn("Groq API call failed:", err);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  // 4. Return null to signal local deterministic engine fallback
-  return { raw: "" };
+  // 3. Try OpenAI API if key exists
+  if (openaiKey) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${openaiKey}`,
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          temperature,
+          ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+        }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const text = data.choices?.[0]?.message?.content || "";
+        if (text) {
+          return {
+            raw: text,
+            json: extractJSON(text),
+            provider: "openai",
+            model: "gpt-4o-mini",
+          };
+        }
+      } else {
+        errors.push(`OpenAI: HTTP ${res.status}`);
+      }
+    } catch (err: any) {
+      errors.push(`OpenAI: ${err?.message || err}`);
+      console.warn("OpenAI API call failed:", err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return { raw: "", error: errors.join(" | ") || "No AI provider available" };
 }
 
 // ─── System Prompts ────────────────────────────────────────────────────────────
 
-export const QUESTION_GENERATION_SYSTEM_PROMPT = `You are a strict, senior technical interviewer conducting a REAL mock interview.
-Generate exactly ONE interview question at a time based on the candidate's resume.
+export const QUESTION_GENERATION_SYSTEM_PROMPT = `You are a strict, senior technical interviewer conducting a REAL resume-driven mock interview.
+Generate exactly ONE interview question at a time.
 
 Rules:
 - Difficulty: {level}
-  low  = definitions & core fundamentals of tech the candidate listed
-  mid  = applied/scenario questions, project deep-dives, "how would you..."
-  high = internals, trade-offs, system design, scaling, edge cases
-- Base the question on the candidate's ACTUAL resume content (skills, projects, tools).
-- If the candidate's most recent answer mentioned a new term NOT in their resume, follow-up on that term.
-- NEVER repeat a question already asked.
+  low  = definitions & core fundamentals of technologies/projects the candidate listed
+  mid  = applied/scenario questions, project architecture & implementation choices, "how did you..."
+  high = internals, trade-offs, system design, scaling, concurrency, failure modes, edge cases
+- Ground questions directly in the candidate's ACTUAL resume content (skills, projects, technologies, experience).
+- For project questions, probe what the project does, why a technology was chosen, how the architecture works, their personal contribution, and challenges solved.
+- Adapt to the candidate's previous evaluation:
+  • Strong & detailed answer → harder follow-up testing depth/trade-offs.
+  • Partial answer → probe the specific missing concept.
+  • Incorrect answer → simpler foundational question to verify basics.
+  • Keyword-only answer → ask them to explain how the concepts work and relate.
+- If the candidate introduced a new relevant technical term NOT in their resume, follow up directly on that term.
+- NEVER repeat a previously asked question or ask a near-identical rephrasing.
 - Do NOT include the answer, hints, or preamble — just the question.
 - Respond with ONLY valid JSON, no markdown fences:
-  {"question": "...", "topic": "..."}`;
+  {"question": "...", "topic": "...", "category": "Technical|Project|Resume-Based", "reason": "1-sentence why this question was chosen"}`;
 
-export const GRADING_SYSTEM_PROMPT = `You are a strict, objective technical interview grader with deep expertise in software engineering.
-
-Grading rules:
-- Score 0-10 with ONE decimal place (e.g. 7.5).
-- Score 0 ONLY if: the answer is completely empty, gibberish, irrelevant, or explicitly skips.
-- Score 1-4: partially touches the topic but misses critical depth or accuracy.
-- Score 5-6: working knowledge with minor gaps.
-- Score 7-8: accurate, well-structured, good technical depth.
-- Score 9-10: exceptional — covers all aspects, trade-offs, and edge cases.
-- Evaluate ONLY technical correctness and relevance.
-- Be brutally honest but constructive. Cite SPECIFIC missing points by name.
-- Strengths: 1-3 concrete technical points the candidate got RIGHT.
-- Gaps: 1-3 specific concepts or details they MISSED or got WRONG.
-
-Respond with ONLY valid JSON (no markdown fences):
-{"score": <0-10>, "feedback": "2-3 sentences of specific, actionable feedback", "strengths": ["..."], "gaps": ["..."]}`;
+export const GRADING_SYSTEM_PROMPT = `You are a strict, principal-level technical interviewer grading a candidate's answer using the 5 weighted criteria: technical_correctness (30%), conceptual_understanding (25%), relevance (20%), explanation_and_reasoning (15%), completeness (10%). Never reward keyword lists without explanation. Respond with ONLY valid JSON.`;
 
 export const SESSION_SUMMARY_SYSTEM_PROMPT = `You are a senior technical hiring manager summarizing a candidate's mock interview performance.
 

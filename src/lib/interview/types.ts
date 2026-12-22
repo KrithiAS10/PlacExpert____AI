@@ -1,5 +1,7 @@
 // ─── Shared Interview Types ───────────────────────────────────────────────────
 
+import type { EvaluationCriteria, EvaluationSource } from "./evaluation-engine";
+
 export interface ParsedResume {
   name: string;
   skills: string[];
@@ -35,6 +37,11 @@ export interface GeneratedQuestion {
 
 export interface AnswerEvaluation {
   score: number;
+  grade?: string;
+  evaluationSource?: EvaluationSource;
+  isZeroScore?: boolean;
+  isKeywordOnly?: boolean;
+  criteria?: EvaluationCriteria | null;
   technicalCorrectness: number;
   relevance: number;
   clarity: number;
@@ -43,8 +50,15 @@ export interface AnswerEvaluation {
   strengths: string[];
   weaknesses: string[];
   knowledgeGaps: string[];
+  correct_points?: string[];
+  missing_points?: string[];
+  incorrect_points?: string[];
+  improvement_suggestions?: string[];
+  ideal_answer?: string;
+  overall_feedback?: string;
   feedback: string;
   resumeConsistency?: string;
+  error?: string;
 }
 
 export interface NextQuestionDecision {
