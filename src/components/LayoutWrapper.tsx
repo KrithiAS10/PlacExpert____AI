@@ -1,13 +1,13 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, Suspense } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Sidebar } from "@/components/Sidebar";
 import { Navbar } from "@/components/Navbar";
 import { X, Zap, Mail, Lock, User, Phone, ArrowRight, ShieldCheck, CheckCircle2, Flame, Calendar, Bell } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
-export function LayoutWrapper({ children }: { children: React.ReactNode }) {
+function LayoutWrapperContent({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -490,5 +490,12 @@ export function LayoutWrapper({ children }: { children: React.ReactNode }) {
         )}
       </AnimatePresence>
     </div>
+  );
+}
+export function LayoutWrapper({ children }: { children: React.ReactNode }) {
+  return (
+    <Suspense fallback={<div>Loading PlacExpert-AI...</div>}>
+      <LayoutWrapperContent>{children}</LayoutWrapperContent>
+    </Suspense>
   );
 }
